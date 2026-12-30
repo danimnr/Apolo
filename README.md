@@ -40,8 +40,8 @@ El ejecutable no está firmado, así que SmartScreen puede avisar la primera vez
 |---|---|
 | Abrir o cerrar | Clic en el icono o `Ctrl+Alt+V` |
 | Cambiar un volumen | Arrastra su barra o usa la rueda encima |
-| Silenciar | Clic en el icono del programa (o en el altavoz) |
-| Ajustes del fondo | Engranaje |
+| Silenciar | Clic en su icono |
+| Sonidos del sistema y ajustes del fondo | Engranaje |
 | Salir | Clic derecho en el icono |
 
 ## Ligero de verdad
@@ -56,7 +56,9 @@ audio; solo queda el icono. El dibujo es por software, sin cargar el controlador
 
 ## Diseño
 
-- Fondo desenfocado con intensidad ajustable, sobre lo que había detrás al abrir.
+- Cristal esmerilado: desenfoque ajustable de lo que había detrás al abrir, con grano fino y halos de color.
+- Iconos al estilo macOS para el volumen general y los sonidos del sistema.
+- Sin nada sonando, el panel se queda en una franja con el volumen general.
 - El panel entra con una subida corta; los iconos crecen al pasar el ratón y el engranaje viaja hasta el título.
 - El icono de bandeja es monocromo y cambia con el tema claro u oscuro.
 
@@ -81,3 +83,7 @@ build.bat
 | `apolo.cpp` | Todo el programa: audio (WASAPI), dibujo (Direct2D) y bandeja |
 | `apolo.rc` | Iconos e información de versión |
 | `assets/make_icons.py` | Genera el logo y los iconos (requiere Pillow) |
+
+## Licencia
+
+[MIT](LICENSE).

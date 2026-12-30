@@ -8,6 +8,7 @@
 #include <pulse/glib-mainloop.h>
 #include <pulse/pulseaudio.h>
 #include <glib/gstdio.h>
+#include "icons.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -16,10 +17,10 @@
 #include <vector>
 
 // Geometría, la misma que en Windows.
-constexpr double W = 400, PAD = 16, HEADER = 44, ROW = 56, ICON = 30, MIN_H = 268;
+constexpr double W = 400, PAD = 16, HEADER = 44, ROW = 56, ICON = 30, SETTINGS_H = 292;
 constexpr double LIST_TOP = HEADER + 4, SL_X0 = PAD + 52, SL_X1 = W - PAD - 40;
 constexpr double GEAR_X = W - PAD - 10, GEAR_HOME = PAD + 10, GEAR_Y = 24;
-constexpr double BLUR_Y = 100, TINT_Y = 178, SET_X0 = PAD + 8, SET_X1 = W - PAD - 52;
+constexpr double BLUR_Y = 100, TINT_Y = 178, SYS_Y = 262, SET_X0 = PAD + 8, SET_X1 = W - PAD - 52;
 
 // ------------------------------------------------------------------ audio
 struct Input { uint32_t index; pa_cvolume volume; pa_stream* meter; };
@@ -42,6 +43,8 @@ struct Meter { uint32_t input; pa_stream* stream; double peak; };
 static pa_glib_mainloop* g_loop;
 static pa_context* g_pa;
 static std::vector<App> g_apps, g_pending;
+static std::vector<App> g_system;  // sonidos del sistema (0 o 1): van en ajustes, no en la lista
+static const char* kMasterKey = "*master";
 static std::vector<std::unique_ptr<Meter>> g_meters;
 static std::vector<Visual> g_visuals;
 static std::string g_sink;
@@ -50,11 +53,11 @@ static pa_cvolume g_sinkVolume;
 static double g_master;
 static bool g_masterMute, g_querying, g_stale;
 
-enum Drag { DRAG_NONE, DRAG_MASTER, DRAG_APP, DRAG_BLUR, DRAG_TINT };
+enum Drag { DRAG_NONE, DRAG_MASTER, DRAG_APP, DRAG_SYSTEM, DRAG_BLUR, DRAG_TINT };
 static Drag g_drag;
 static std::string g_dragKey;
 static GtkWidget *g_win, *g_area;
-static double g_height = MIN_H, g_scroll, g_open, g_view, g_mx = -1000, g_my = -1000;
+static double g_height = SETTINGS_H, g_scroll, g_open, g_view, g_mx = -1000, g_my = -1000;
 static bool g_settings, g_wayland;
 static int g_blur = 60, g_tint = 70;
 static gint64 g_lastTick, g_closedAt;
@@ -62,21 +65,18 @@ static guint g_timer;
 static GdkPixbuf* g_shot;            // captura de lo que hay detrás (solo X11)
 static cairo_surface_t* g_back;      // la misma, desenfocada
 static int g_winY, g_shotY;
-static gint64 g_openedAt;
-
-// Entrada: el panel ya dibujado sube unos píxeles y frena, al ritmo de la pantalla.
-constexpr double SLIDE_SECONDS = 0.18, SLIDE_PX = 32;
-
-static double SlideOffset() {
-    double rest = 1 - std::clamp((g_get_monotonic_time() - g_openedAt) / 1e6 / SLIDE_SECONDS, 0.0, 1.0);
-    return rest * rest * rest * SLIDE_PX;
-}
+// Entrada y salida como en Windows: el panel entero se funde mientras sube (o baja) unos píxeles.
+constexpr double SLIDE_PX = 40, IN_SECONDS = 0.26, OUT_SECONDS = 0.15;
+static gint64 g_animStart;
+static bool g_closing;
+static double g_slide;  // píxeles que faltan por subir
 
 static void Refresh();
 static void Redraw() { if (g_area) gtk_widget_queue_draw(g_area); }
 static void Wake();
 
 static App* FindApp(const std::string& key) {
+    for (auto& a : g_system) if (a.key == key) return &a;
     for (auto& a : g_apps) if (a.key == key) return &a;
     return nullptr;
 }
@@ -137,12 +137,18 @@ static void OnInput(pa_context*, const pa_sink_input_info* in, int eol, void*) {
         });
         if (g_apps.empty())  // primera lista: sale dibujada, sin fundido
             for (auto& a : g_pending) VisualOf(a.key).fade = 1;
+        g_system.clear();
+        if (!g_pending.empty() && g_pending.back().key == "*system") {  // el orden lo deja al final
+            g_system.push_back(std::move(g_pending.back()));
+            g_pending.pop_back();
+        }
         g_apps.swap(g_pending);
         g_pending.clear();
         for (size_t i = 0; i < g_meters.size();) {
             bool alive = false;
-            for (auto& a : g_apps)
-                for (auto& x : a.inputs) alive |= x.index == g_meters[i]->input;
+            for (auto* list : {&g_apps, &g_system})
+                for (auto& a : *list)
+                    for (auto& x : a.inputs) alive |= x.index == g_meters[i]->input;
             if (alive) i++;
             else { FreeMeter(*g_meters[i]); g_meters.erase(g_meters.begin() + i); }
         }
@@ -230,6 +236,7 @@ static void DisconnectAudio() {
     g_loop = nullptr;
     std::vector<App>().swap(g_apps);
     std::vector<App>().swap(g_pending);
+    std::vector<App>().swap(g_system);
     g_querying = g_stale = false;
     g_monitor = PA_INVALID_INDEX;
 }
@@ -319,6 +326,22 @@ static void BuildBackground() {
         for (int y = 0; y < h; y++) BoxLine(px + (size_t)y * w, &tmp[(size_t)y * w], w, 1, radius);
         for (int x = 0; x < w; x++) BoxLine(&tmp[x], px + x, h, w, radius);
     }
+    // Material esmerilado, igual que en Windows: más color, el negro levantado a grafito y grano fino.
+    uint32_t seed = 0x9E3779B9;
+    for (size_t n = 0; n < (size_t)w * h; n++) {
+        uint32_t p = px[n];
+        int c[3] = {(int)(p & 255), (int)((p >> 8) & 255), (int)((p >> 16) & 255)};
+        int luma = (c[0] + c[1] * 6 + c[2] * 3) / 10;
+        seed = seed * 1664525u + 1013904223u;
+        int grain = (int)(seed >> 29) - 4;
+        uint32_t out = 0xFF000000u;
+        for (int i = 0; i < 3; i++) {
+            int v = std::clamp(luma + (c[i] - luma) * 3 / 2, 0, 255);
+            const int floor = i == 0 ? 60 : 50;
+            out |= (uint32_t)std::clamp(floor + v * (255 - floor) / 255 + grain, 0, 255) << (i * 8);
+        }
+        px[n] = out;
+    }
     cairo_surface_mark_dirty(g_back);
 }
 
@@ -331,24 +354,55 @@ static Visual& VisualOf(const std::string& key) {
     return g_visuals.back();
 }
 
-static cairo_surface_t* LoadIcon(const App& a) {
+static cairo_surface_t* Surface(GdkPixbuf* pix) {
+    cairo_surface_t* s = gdk_cairo_surface_create_from_pixbuf(pix, 1, nullptr);
+    g_object_unref(pix);
+    return s;
+}
+
+static cairo_surface_t* LoadPng(const unsigned char* data, size_t size) {
+    GdkPixbufLoader* loader = gdk_pixbuf_loader_new();
+    cairo_surface_t* s = nullptr;
+    if (gdk_pixbuf_loader_write(loader, data, size, nullptr) && gdk_pixbuf_loader_close(loader, nullptr))
+        s = Surface(GDK_PIXBUF(g_object_ref(gdk_pixbuf_loader_get_pixbuf(loader))));
+    g_object_unref(loader);
+    return s;
+}
+
+static cairo_surface_t* LoadIcon(const std::string& key) {
+    if (key == kMasterKey) return LoadPng(kMasterPng, sizeof kMasterPng);
+    if (key == "*system") return LoadPng(kSystemPng, sizeof kSystemPng);
+    App* a = FindApp(key);
+    if (!a) return nullptr;
     GtkIconTheme* theme = gtk_icon_theme_get_default();
-    char* lower = g_ascii_strdown(a.name.c_str(), -1);
+    char* lower = g_ascii_strdown(a->name.c_str(), -1);
     std::string dashed = lower;
     g_free(lower);
     std::replace(dashed.begin(), dashed.end(), ' ', '-');
-    const std::string names[] = {a.icon, a.binary, dashed,
-        a.key == "*system" ? "preferences-system" : "application-x-executable", "audio-x-generic"};
+    const std::string names[] = {a->icon, a->binary, dashed, "application-x-executable", "audio-x-generic"};
     for (auto& n : names) {
         if (n.empty()) continue;
-        GdkPixbuf* pix = gtk_icon_theme_load_icon(theme, n.c_str(), 64, GTK_ICON_LOOKUP_FORCE_SIZE, nullptr);
-        if (!pix) continue;
-        cairo_surface_t* s = gdk_cairo_surface_create_from_pixbuf(pix, 1, nullptr);
-        g_object_unref(pix);
-        return s;
+        if (GdkPixbuf* pix = gtk_icon_theme_load_icon(theme, n.c_str(), 64, GTK_ICON_LOOKUP_FORCE_SIZE, nullptr))
+            return Surface(pix);
     }
     return nullptr;
 }
+
+static void DrawIcon(cairo_t* cr, const std::string& key, double cx, double cy, double side) {
+    Visual& v = VisualOf(key);
+    if (!v.icon) v.icon = LoadIcon(key);
+    if (v.icon) {
+        cairo_save(cr);
+        cairo_translate(cr, cx - side / 2, cy - side / 2);
+        cairo_scale(cr, side / cairo_image_surface_get_width(v.icon), side / cairo_image_surface_get_height(v.icon));
+        cairo_set_source_surface(cr, v.icon, 0, 0);
+        cairo_paint_with_alpha(cr, g_open * (1 - 0.6 * v.mute));
+        cairo_restore(cr);
+    }
+}
+
+// Raya roja sobre el icono silenciado.
+static void MuteSlash(cairo_t* cr, const std::string& key, double cx, double cy, double side);
 
 static void Color(cairo_t* cr, uint32_t rgb, double alpha) {
     cairo_set_source_rgba(cr, (rgb >> 16) / 255.0, ((rgb >> 8) & 255) / 255.0, (rgb & 255) / 255.0, alpha * g_open);
@@ -406,25 +460,10 @@ static void Slider(cairo_t* cr, double x0, double x1, double y, double value, do
     Circle(cr, x, y, hot ? 8 : 6, 0xFFFFFF, alpha);
 }
 
-static void Speaker(cairo_t* cr, double cx, double cy, bool muted) {
-    Color(cr, 0xFFFFFF, 1);
-    cairo_move_to(cr, cx - 10, cy - 4);
-    cairo_line_to(cr, cx - 5, cy - 4);
-    cairo_line_to(cr, cx + 1, cy - 9);
-    cairo_line_to(cr, cx + 1, cy + 9);
-    cairo_line_to(cr, cx - 5, cy + 4);
-    cairo_line_to(cr, cx - 10, cy + 4);
-    cairo_close_path(cr);
-    cairo_fill(cr);
-    if (muted) Line(cr, cx - 10, cy + 10, cx + 10, cy - 10, 2.5, 0xFF6B6B, 1);
-    else
-        for (double r : {5.0, 9.0}) {
-            cairo_new_path(cr);
-            Color(cr, 0xFFFFFF, 1);
-            cairo_set_line_width(cr, 1.5);
-            cairo_arc(cr, cx + 2, cy, r, -0.8, 0.8);
-            cairo_stroke(cr);
-        }
+static void MuteSlash(cairo_t* cr, const std::string& key, double cx, double cy, double side) {
+    double mute = VisualOf(key).mute;
+    if (mute > 0.01)
+        Line(cr, cx - side / 2 + 2, cy + side / 2 - 2, cx + side / 2 - 2, cy - side / 2 + 2, 2.5, 0xFF6B6B, mute);
 }
 
 static void Gear(cairo_t* cr, double cx, double cy) {
@@ -456,7 +495,9 @@ static void PaintMixer(cairo_t* cr) {
     Text(cr, "Apolo", PAD, 13, 160, 16, 0xFFFFFF, 1, LEFT, PANGO_WEIGHT_SEMIBOLD);
     Text(cr, "Esc", W / 2, 17, GEAR_X - 20 - W / 2, 11, 0xFFFFFF, 0.45, RIGHT);
     Row(cr, LIST_TOP, g_masterMute ? "Volumen general (silenciado)" : "Volumen general", g_master, 0, g_drag == DRAG_MASTER);
-    Speaker(cr, PAD + 18, LIST_TOP + ROW / 2, g_masterMute);
+    double side = ICON * VisualOf(kMasterKey).zoom;
+    DrawIcon(cr, kMasterKey, PAD + 18, LIST_TOP + ROW / 2, side);
+    MuteSlash(cr, kMasterKey, PAD + 18, LIST_TOP + ROW / 2, side);
 
     cairo_save(cr);
     cairo_rectangle(cr, 0, LIST_TOP + ROW, W, g_height - 6 - LIST_TOP - ROW);
@@ -474,23 +515,12 @@ static void PaintMixer(cairo_t* cr) {
             cairo_fill(cr);
         }
         Row(cr, top, app.name.c_str(), app.level, app.muted ? 0 : app.peak, g_drag == DRAG_APP && g_dragKey == app.key);
-        if (!v.icon) v.icon = LoadIcon(app);
-        double side = ICON * v.zoom, cx = PAD + 18, cy = top + ROW / 2;
-        if (v.icon) {
-            cairo_save(cr);
-            cairo_translate(cr, cx - side / 2, cy - side / 2);
-            cairo_scale(cr, side / cairo_image_surface_get_width(v.icon), side / cairo_image_surface_get_height(v.icon));
-            cairo_set_source_surface(cr, v.icon, 0, 0);
-            cairo_paint_with_alpha(cr, g_open * (1 - 0.6 * v.mute));
-            cairo_restore(cr);
-        }
-        if (v.mute > 0.01)
-            Line(cr, cx - side / 2 + 2, cy + side / 2 - 2, cx + side / 2 - 2, cy - side / 2 + 2, 2.5, 0xFF6B6B, v.mute);
+        double s = ICON * v.zoom, cy = top + ROW / 2;
+        DrawIcon(cr, app.key, PAD + 18, cy, s);
+        MuteSlash(cr, app.key, PAD + 18, cy, s);
         g_open = open;
     }
     cairo_restore(cr);
-    if (g_apps.empty())
-        Text(cr, "Ninguna aplicación está usando el audio", PAD, LIST_TOP + ROW + 10, W - 2 * PAD, 11, 0xFFFFFF, 0.6, CENTER);
 }
 
 static void Setting(cairo_t* cr, const char* name, const char* help, double y, int value, double alpha, bool hot) {
@@ -509,6 +539,26 @@ static void PaintSettings(cairo_t* cr) {
             g_wayland ? "No disponible en Wayland" : "Sobre una foto del fondo, tomada al abrir",
             BLUR_Y, g_blur, g_wayland ? 0.4 : 1, g_drag == DRAG_BLUR);
     Setting(cr, "Oscurecer el fondo", "Más alto, más legible", TINT_Y, g_tint, 1, g_drag == DRAG_TINT);
+    if (g_system.empty()) return;
+    App& sys = g_system[0];
+    Text(cr, sys.name.c_str(), SL_X0 - 6, SYS_Y - 30, W - PAD - SL_X0, 13, 0xFFFFFF);
+    Slider(cr, SL_X0, SET_X1, SYS_Y, sys.level, sys.muted ? 0 : sys.peak, g_drag == DRAG_SYSTEM);
+    char pct[16];
+    g_snprintf(pct, sizeof pct, "%ld %%", lround(sys.level * 100));
+    Text(cr, pct, SET_X1 + 4, SYS_Y - 7, W - PAD - SET_X1 - 4, 11, 0xFFFFFF, 0.65, RIGHT);
+    DrawIcon(cr, sys.key, PAD + 18, SYS_Y - 12, ICON);
+    MuteSlash(cr, sys.key, PAD + 18, SYS_Y - 12, ICON);
+}
+
+static void Glow(cairo_t* cr, double x, double y, double radius, uint32_t rgb, double alpha) {
+    double r = (rgb >> 16) / 255.0, g = ((rgb >> 8) & 255) / 255.0, b = (rgb & 255) / 255.0;
+    cairo_pattern_t* p = cairo_pattern_create_radial(x, y, 0, x, y, radius);
+    cairo_pattern_add_color_stop_rgba(p, 0, r, g, b, alpha);
+    cairo_pattern_add_color_stop_rgba(p, 0.5, r, g, b, alpha * 0.4);
+    cairo_pattern_add_color_stop_rgba(p, 1, r, g, b, 0);
+    cairo_set_source(cr, p);
+    cairo_paint(cr);
+    cairo_pattern_destroy(p);
 }
 
 static gboolean OnDraw(GtkWidget*, cairo_t* cr, gpointer) {
@@ -524,11 +574,18 @@ static gboolean OnDraw(GtkWidget*, cairo_t* cr, gpointer) {
     if (g_back) {
         cairo_set_source_surface(cr, g_back, 0, g_shotY - g_winY);
         cairo_paint(cr);
+    } else {  // sin captura (Wayland): material casi opaco
+        cairo_set_source_rgba(cr, 0x2C / 255.0, 0x2C / 255.0, 0x36 / 255.0, composited ? 0.94 : 1);
+        cairo_paint(cr);
     }
-    double tint = g_tint / 100.0;
-    if (!composited && !g_back) tint = 1;
-    cairo_set_source_rgba(cr, 0x1C / 255.0, 0x1C / 255.0, 0x22 / 255.0, tint);
+    cairo_set_source_rgba(cr, 0x10 / 255.0, 0x10 / 255.0, 0x14 / 255.0, std::min(0.95, g_tint / 100.0));
     cairo_paint(cr);
+    Glow(cr, W * 0.08, 0, 260, 0x4DA3FF, 0.17);
+    Glow(cr, W * 0.95, g_height, 250, 0xB36BFF, 0.14);
+    cairo_set_line_width(cr, 1);
+    Color(cr, 0xFFFFFF, 0.12);
+    RoundRect(cr, 0.5, 0.5, W - 1, g_height - 1, 8);
+    cairo_stroke(cr);
 
     double open = g_open;
     if (g_view < 0.999) { g_open = open * (1 - g_view); PaintMixer(cr); }
@@ -563,14 +620,16 @@ static void Fit() {
         g_anchorRight = area.x + area.width - 12;
         anchorEdge = top ? area.y + 12 : area.y + area.height - 12;
     }
-    double content = LIST_TOP + ROW * (std::max<size_t>(g_apps.size(), 1) + 1) + 10;
-    double height = std::min(std::max(content, MIN_H), area.height - 24.0);
-    g_scroll = std::clamp(g_scroll, 0.0, std::max(0.0, content - height));
+    double content = LIST_TOP + ROW * (g_apps.size() + 1) + 10;
+    double list = std::min(content, area.height - 24.0);
+    double height = std::round(list + (SETTINGS_H - list) * g_view);
+    g_scroll = std::clamp(g_scroll, 0.0, std::max(0.0, content - list));
     g_winY = top ? anchorEdge : anchorEdge - (int)height;
     if (height != g_height || !gtk_widget_get_visible(g_win)) {
         g_height = height;
+        gtk_widget_set_size_request(g_area, (int)W, (int)height);
         gtk_window_resize(GTK_WINDOW(g_win), (int)W, (int)height);
-        gtk_window_move(GTK_WINDOW(g_win), g_anchorRight - (int)W, g_winY + (int)lround(SlideOffset()));
+        gtk_window_move(GTK_WINDOW(g_win), g_anchorRight - (int)W, g_winY + (int)std::lround(g_slide));
     }
 }
 
@@ -599,7 +658,23 @@ static gboolean Tick(gpointer) {
     double dt = std::min(0.05, (now - g_lastTick) / 1e6);
     g_lastTick = now;
     bool anim = false, dirty = false;
-    anim |= Approach(g_view, g_settings ? 1 : 0, dt, 14);
+    if (Approach(g_view, g_settings ? 1 : 0, dt, 16)) {
+        anim = true;
+        Fit();
+    }
+    anim |= Approach(VisualOf(kMasterKey).mute, g_masterMute ? 1 : 0, dt, 14);
+    double near = g_mx >= 0 && g_mx < SL_X0 - 6 && !g_settings
+        ? std::max(0.0, 1 - std::fabs(g_my - (LIST_TOP + ROW / 2)) / (ROW * 1.4)) : 0;
+    anim |= Approach(VisualOf(kMasterKey).zoom, 1 + 0.35 * near, dt, 18);
+    for (auto& app : g_system) {
+        double peak = 0;
+        for (auto& m : g_meters)
+            for (auto& in : app.inputs)
+                if (in.index == m->input) { peak = std::max(peak, m->peak); m->peak *= 0.6; }
+        if (peak < 0.005) peak = 0;
+        if (peak != app.peak) { app.peak = peak; dirty |= g_settings; }
+        anim |= Approach(VisualOf(app.key).mute, app.muted ? 1 : 0, dt, 14);
+    }
     for (int i = 0; i < (int)g_apps.size(); i++) {
         App& app = g_apps[i];
         double peak = 0;
@@ -633,10 +708,11 @@ static void Wake() {
     Redraw();
 }
 
-static void ClosePanel() {
+static void DestroyPanel() {
     if (!g_win) return;
     GtkWidget* win = g_win;
     g_win = g_area = nullptr;
+    g_closing = false;
     if (g_timer) g_source_remove(g_timer);
     g_timer = g_interval = 0;
     gtk_widget_destroy(win);
@@ -649,6 +725,27 @@ static void ClosePanel() {
     g_shot = nullptr;
     g_drag = DRAG_NONE;
     g_closedAt = g_get_monotonic_time();
+}
+
+// Un paso de la entrada o la salida por cada fotograma.
+static gboolean OnFrame(GtkWidget* win, GdkFrameClock*, gpointer) {
+    bool closing = g_closing;
+    double t = std::min(1.0, (g_get_monotonic_time() - g_animStart) / 1e6 / (closing ? OUT_SECONDS : IN_SECONDS));
+    double left = 1 - t;
+    double shown = closing ? 1 - t * t : 1 - left * left * left;
+    g_slide = SLIDE_PX * (closing ? t * t * t * 0.6 : left * left * left * left);
+    gtk_widget_set_opacity(win, shown);
+    gtk_window_move(GTK_WINDOW(win), g_anchorRight - (int)W, g_winY + (int)std::lround(g_slide));
+    if (t < 1) return G_SOURCE_CONTINUE;
+    if (closing) DestroyPanel();
+    return G_SOURCE_REMOVE;
+}
+
+static void ClosePanel() {
+    if (!g_win || g_closing) return;
+    g_closing = true;
+    g_animStart = g_get_monotonic_time();
+    gtk_widget_add_tick_callback(g_win, OnFrame, nullptr, nullptr);
 }
 
 static int RowAt(double y) {
@@ -664,6 +761,10 @@ static void DragTo(double x) {
         else if (v != g_blur) { g_blur = v; BuildBackground(); }
         return;
     }
+    if (g_drag == DRAG_SYSTEM) {
+        if (!g_system.empty()) SetLevel(g_system[0], (x - SL_X0) / (SET_X1 - SL_X0));
+        return;
+    }
     double v = std::clamp((x - SL_X0) / (SL_X1 - SL_X0), 0.0, 1.0);
     if (g_drag == DRAG_MASTER) SetMaster(v);
     else if (g_drag == DRAG_APP)
@@ -676,7 +777,10 @@ static gboolean OnPress(GtkWidget*, GdkEventButton* e, gpointer) {
     if (std::fabs(x - (g_settings ? GEAR_HOME : GEAR_X)) < 16 && std::fabs(y - GEAR_Y) < 16) {
         g_settings = !g_settings;
     } else if (g_settings) {
-        if (std::fabs(y - BLUR_Y) < 14 && !g_wayland) g_drag = DRAG_BLUR;
+        if (!g_system.empty() && std::fabs(y - (SYS_Y - 8)) < 20) {
+            if (x < SL_X0 - 8) ToggleMute(g_system[0]);
+            else if (x <= SET_X1 + 8) g_drag = DRAG_SYSTEM;
+        } else if (std::fabs(y - BLUR_Y) < 14 && !g_wayland) g_drag = DRAG_BLUR;
         else if (std::fabs(y - TINT_Y) < 14) g_drag = DRAG_TINT;
     } else if (y >= LIST_TOP && y < LIST_TOP + ROW) {
         if (x < SL_X0 - 8 && !g_sink.empty()) {
@@ -715,7 +819,11 @@ static gboolean OnScroll(GtkWidget*, GdkEventScroll* e, gpointer) {
     if (e->direction == GDK_SCROLL_UP) steps = 1;
     else if (e->direction == GDK_SCROLL_DOWN) steps = -1;
     else if (gdk_event_get_scroll_deltas((GdkEvent*)e, &dx, &dy)) steps = -dy;
-    if (g_settings) return TRUE;
+    if (g_settings) {
+        if (!g_system.empty() && std::fabs(e->y - (SYS_Y - 8)) < 20) SetLevel(g_system[0], g_system[0].level + steps * 0.02);
+        Wake();
+        return TRUE;
+    }
     if (e->y >= LIST_TOP && e->y < LIST_TOP + ROW) SetMaster(g_master + steps * 0.02);
     else {
         int i = RowAt(e->y);
@@ -727,6 +835,7 @@ static gboolean OnScroll(GtkWidget*, GdkEventScroll* e, gpointer) {
 }
 
 static void OpenPanel() {
+    if (g_closing) DestroyPanel();
     if (g_win) { gtk_window_present(GTK_WINDOW(g_win)); return; }
     LoadSettings();
     g_open = 1;
@@ -745,7 +854,6 @@ static void OpenPanel() {
     if (GdkVisual* vis = gdk_screen_get_rgba_visual(gdk_screen_get_default())) gtk_widget_set_visual(g_win, vis);
     gtk_widget_set_app_paintable(g_win, TRUE);
     g_area = gtk_drawing_area_new();
-    gtk_widget_set_size_request(g_area, (int)W, (int)MIN_H);
     gtk_widget_add_events(g_area, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK |
                                   GDK_LEAVE_NOTIFY_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK);
     gtk_container_add(GTK_CONTAINER(g_win), g_area);
@@ -782,20 +890,19 @@ static void OpenPanel() {
                                             area.y, (int)W, area.height);
         BuildBackground();
     }
-    g_openedAt = g_get_monotonic_time();
+    g_slide = SLIDE_PX;
+    gtk_widget_set_opacity(g_win, 0);
     gtk_widget_show_all(g_win);
     gtk_window_present(w);
-    gtk_widget_add_tick_callback(g_win, +[](GtkWidget* win, GdkFrameClock*, gpointer) -> gboolean {
-        double offset = SlideOffset();
-        gtk_window_move(GTK_WINDOW(win), g_anchorRight - (int)W, g_winY + (int)lround(offset));
-        return offset > 0 ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
-    }, nullptr, nullptr);
+    gtk_window_move(w, g_anchorRight - (int)W, g_winY + (int)SLIDE_PX);
+    g_animStart = g_get_monotonic_time();
+    gtk_widget_add_tick_callback(g_win, OnFrame, nullptr, nullptr);
     g_lastTick = g_get_monotonic_time();
     Wake();
 }
 
 static void Toggle() {
-    if (g_win) ClosePanel();
+    if (g_win && !g_closing) ClosePanel();
     else OpenPanel();
 }
 
@@ -838,7 +945,14 @@ static void SetAutostart(bool on) {
 }
 
 static void BuildTray(GtkApplication* app) {
-    AppIndicator* ind = app_indicator_new("apolo", "apolo-symbolic", APP_INDICATOR_CATEGORY_HARDWARE);
+    // El icono va dentro del binario; la bandeja lo lee de la caché del usuario.
+    char* dir = g_build_filename(g_get_user_cache_dir(), "apolo", nullptr);
+    char* file = g_build_filename(dir, "apolo-symbolic.svg", nullptr);
+    g_mkdir_with_parents(dir, 0700);
+    g_file_set_contents(file, reinterpret_cast<const char*>(kTraySvg), sizeof kTraySvg, nullptr);
+    AppIndicator* ind = app_indicator_new_with_path("apolo", "apolo-symbolic", APP_INDICATOR_CATEGORY_HARDWARE, dir);
+    g_free(file);
+    g_free(dir);
     app_indicator_set_status(ind, APP_INDICATOR_STATUS_ACTIVE);
     app_indicator_set_title(ind, "Apolo");
 
@@ -855,7 +969,7 @@ static void BuildTray(GtkApplication* app) {
         SetAutostart(gtk_check_menu_item_get_active(i));
     }), nullptr);
     g_signal_connect(quit, "activate", G_CALLBACK(+[](GtkMenuItem*, gpointer a) {
-        ClosePanel();
+        DestroyPanel();
         g_application_quit(G_APPLICATION(a));
     }), app);
     for (GtkWidget* item : {open, autostart, quit}) gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);

@@ -6,7 +6,7 @@ CXXFLAGS += -std=c++17 -Wall -Wextra -Wno-unused-parameter -fstack-protector-str
 LDFLAGS += -pie -Wl,-z,relro,-z,now -s $(EXTRA_LDFLAGS)
 LDLIBS = $(shell pkg-config --libs $(PKGS))
 
-apolo: apolo.cpp
+apolo: apolo.cpp icons.h
 	$(CXX) $(CXXFLAGS) $< -o $@ $(LDFLAGS) $(LDLIBS)
 
 install: apolo
@@ -14,12 +14,10 @@ install: apolo
 	install -Dm644 apolo.desktop $(DESTDIR)$(PREFIX)/share/applications/apolo.desktop
 	sed -i 's|^Exec=apolo|Exec=$(PREFIX)/bin/apolo|' $(DESTDIR)$(PREFIX)/share/applications/apolo.desktop
 	install -Dm644 ../assets/logo.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/apolo.svg
-	install -Dm644 ../assets/apolo-symbolic.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/symbolic/apps/apolo-symbolic.svg
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/apolo $(DESTDIR)$(PREFIX)/share/applications/apolo.desktop \
-	  $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/apolo.svg \
-	  $(DESTDIR)$(PREFIX)/share/icons/hicolor/symbolic/apps/apolo-symbolic.svg
+	  $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/apolo.svg
 
 clean:
 	rm -f apolo

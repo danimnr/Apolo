@@ -10,7 +10,6 @@ mkdir -p "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 unset WAYLAND_DISPLAY
 if [ -n "${BIN:-}" ]; then
   install -Dm755 "$BIN" "$HOME/.local/bin/apolo"  # binario ya compilado
-  install -Dm644 ../assets/apolo-symbolic.svg "$HOME/.local/share/icons/hicolor/symbolic/apps/apolo-symbolic.svg"
 else
   make -s clean
   make -s install PREFIX="$HOME/.local"
@@ -46,6 +45,7 @@ with wave.open(sys.argv[1], 'wb') as w:
 PY
 paplay --client-name="Google Chrome" --property=application.icon_name=web-browser "$out/tone.wav" &
 paplay --client-name="Terraria" --property=application.icon_name=applications-games "$out/tone.wav" &
+paplay --client-name="Avisos" --property=media.role=event "$out/tone.wav" &
 sleep 1
 
 # Volumen (en %) de la entrada de una aplicación.
@@ -79,7 +79,8 @@ echo "reposo: privada $(private_kb) kB, CPU $(($(ticks) - t0)) ticks en 5 s"
 import -window root "$out/tray.png"
 
 open_panel
-[ -n "$(window)" ] && import -window root "$out/panel.png"
+import -window root "$out/panel.png"
+expect "alto compacto (dos apps)" "$HEIGHT" 226 226
 # Filas: general en y=48; aplicaciones en orden alfabético a partir de y=104, barra a +38.
 # La barra va de x=68 a x=344.
 expect "Chrome antes" "$(volume 'Google Chrome')" 99 101
@@ -95,7 +96,11 @@ import -window root "$out/mixed.png"
 echo "abierto: privada $(private_kb) kB"
 
 click 374 24
+eval "$(xdotool getwindowgeometry --shell "$(window)")"  # el panel ha crecido hacia arriba
 import -window root "$out/settings.png"
+expect "alto de ajustes" "$HEIGHT" 292 292
+click 200 262
+expect "Sonidos del sistema al medio" "$(volume Avisos)" 47 53
 click 340 178
 grep -q '^tint=100' "$XDG_CONFIG_HOME/apolo.ini" || { echo "FALLO: ajustes"; cat "$XDG_CONFIG_HOME/apolo.ini"; exit 1; }
 echo "ajustes: guardados"

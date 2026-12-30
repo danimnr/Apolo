@@ -26,11 +26,12 @@ static const wchar_t* kUiClass = L"Apolo.Panel";
 static const wchar_t* kRegKey = L"Software\\Apolo";
 static const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 static const wchar_t* kSystemKey = L"*system";
+static const wchar_t* kMasterKey = L"*master";
 enum : UINT { WM_APP_TRAY = WM_APP + 1, WM_APP_SHOW };
 enum : int { HOTKEY_ID = 1, TIMER_ID = 1, PIN_TIMER = 2, CMD_OPEN = 1, CMD_AUTOSTART, CMD_EXIT };
 
 // Geometría en DIPs.
-constexpr float W = 400, PAD = 16, HEADER = 44, ROW = 56, ICON = 30, MIN_H = 268;  // MIN_H: caben los ajustes
+constexpr float W = 400, PAD = 16, HEADER = 44, ROW = 56, ICON = 30, SETTINGS_H = 292;
 constexpr float LIST_TOP = HEADER + 4;
 
 // ------------------------------------------------------------------ audio
@@ -54,6 +55,7 @@ static ULONGLONG g_closedAt;
 static IMMDeviceEnumerator* g_devices;
 static IAudioEndpointVolume* g_master;
 static std::vector<App> g_apps;
+static std::vector<App> g_system;  // sonidos del sistema (0 o 1): van en ajustes, no en la lista
 static std::vector<Visual> g_visuals;
 
 static void FreeApps(std::vector<App>& apps) {
@@ -173,6 +175,11 @@ static void RefreshAudio() {
         return c ? c < 0 : a.key < b.key;
     });
     FreeApps(g_apps);
+    FreeApps(g_system);
+    if (!apps.empty() && apps.back().key == kSystemKey) {  // el orden los deja al final
+        g_system.push_back(std::move(apps.back()));
+        apps.pop_back();
+    }
     g_apps.swap(apps);
 }
 
@@ -238,7 +245,7 @@ static POINT g_anchor;  // esquina inferior derecha del panel, en px
 static float g_mx = -1000, g_my = -1000;
 static ULONGLONG g_lastTick, g_lastRefresh;
 static UINT g_interval;
-enum Drag { DRAG_NONE, DRAG_MASTER, DRAG_APP, DRAG_BLUR, DRAG_TINT };
+enum Drag { DRAG_NONE, DRAG_MASTER, DRAG_APP, DRAG_SYSTEM, DRAG_BLUR, DRAG_TINT };
 static Drag g_drag;
 static std::wstring g_dragKey;
 
@@ -254,8 +261,9 @@ static Visual& VisualOf(const std::wstring& key) {
 static ID2D1Bitmap* LoadIconBitmap(const std::wstring& key) {
     constexpr int N = 64;
     HICON icon = nullptr;
-    if (key != kSystemKey) SHDefExtractIconW(key.c_str(), 0, 0, &icon, nullptr, N);
-    else icon = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(4), IMAGE_ICON, N, N, LR_DEFAULTCOLOR);
+    int own_id = key == kSystemKey ? 4 : key == kMasterKey ? 5 : 0;
+    if (own_id) icon = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(own_id), IMAGE_ICON, N, N, LR_DEFAULTCOLOR);
+    else SHDefExtractIconW(key.c_str(), 0, 0, &icon, nullptr, N);
     bool own = icon != nullptr;
     if (!icon) icon = LoadIconW(nullptr, IDI_APPLICATION);
 
@@ -326,6 +334,23 @@ static void BuildBackground() {
         for (int y = 0; y < g_shotH; y++) BoxLine(&a[(size_t)y * g_shotW], &b[(size_t)y * g_shotW], g_shotW, 1, radius);
         for (int x = 0; x < g_shotW; x++) BoxLine(&b[x], &a[x], g_shotH, g_shotW, radius);
     }
+    // Material esmerilado, para que sobre un fondo negro siga pareciendo cristal y no un hueco:
+    // más color, el negro levantado a grafito y un grano fino.
+    UINT32 seed = 0x9E3779B9;
+    for (UINT32& p : a) {
+        int c[3] = {(int)(p & 255), (int)((p >> 8) & 255), (int)((p >> 16) & 255)};
+        int luma = (c[0] + c[1] * 6 + c[2] * 3) / 10;
+        seed = seed * 1664525 + 1013904223;
+        int grain = (int)(seed >> 29) - 4;
+        UINT32 out = 0xFF000000;
+        for (int i = 0; i < 3; i++) {
+            int v = std::clamp(luma + (c[i] - luma) * 3 / 2, 0, 255);
+            const int floor = i == 0 ? 60 : 50;  // un punto azulado
+            v = std::clamp(floor + v * (255 - floor) / 255 + grain, 0, 255);
+            out |= (UINT32)v << (i * 8);
+        }
+        p = out;
+    }
     g_rt->CreateBitmap(D2D1::SizeU(g_shotW, g_shotH), a.data(), g_shotW * 4,
         D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE)), &g_back);
 }
@@ -367,10 +392,21 @@ static void Slider(float x0, float x1, float y, float value, float peak, bool ho
 static float RowTop(int i) { return LIST_TOP + ROW * (i + 1) - g_scroll; }  // fila 0 = volumen general (fija)
 constexpr float SL_X0 = PAD + 52, SL_X1 = W - PAD - 40;
 constexpr float GEAR_X = W - PAD - 10, GEAR_HOME = PAD + 10, GEAR_Y = 24;
-constexpr float BLUR_Y = 100, TINT_Y = 178, SET_X0 = PAD + 8, SET_X1 = W - PAD - 52;
+constexpr float BLUR_Y = 100, TINT_Y = 178, SYS_Y = 262, SET_X0 = PAD + 8, SET_X1 = W - PAD - 52;
 
 static void PaintMixer();
 static void PaintSettings();
+
+static void Glow(D2D1_POINT_2F center, float radius, UINT32 rgb, float alpha) {
+    D2D1_GRADIENT_STOP stops[] = {{0, D2D1::ColorF(rgb, alpha)}, {0.5f, D2D1::ColorF(rgb, alpha * 0.4f)}, {1, D2D1::ColorF(rgb, 0)}};
+    ID2D1GradientStopCollection* list = nullptr;
+    ID2D1RadialGradientBrush* brush = nullptr;
+    if (SUCCEEDED(g_rt->CreateGradientStopCollection(stops, 3, &list)) &&
+        SUCCEEDED(g_rt->CreateRadialGradientBrush(D2D1::RadialGradientBrushProperties(center, {0, 0}, radius, radius), list, &brush)))
+        g_rt->FillRectangle({0, 0, W, g_height}, brush);
+    Release(brush);
+    Release(list);
+}
 
 static void Paint() {
     RECT px = {0, 0, g_pxW, g_pxH};
@@ -382,6 +418,11 @@ static void Paint() {
         g_rt->DrawBitmap(g_back, {0, g_height - h, W, g_height}, 1);
     }
     g_rt->FillRectangle({0, 0, W, g_height}, Color(0x101014, std::min(0.95f, g_tint / 100.f)));
+
+    // Halos muy difusos y un filo de luz: dan profundidad aunque detrás no haya nada.
+    Glow({W * 0.08f, 0}, 260, 0x4DA3FF, 0.17f);
+    Glow({W * 0.95f, g_height}, 250, 0xB36BFF, 0.14f);
+    g_rt->DrawRoundedRectangle(D2D1::RoundedRect({0.5f, 0.5f, W - 0.5f, g_height - 0.5f}, 8, 8), Color(0xFFFFFF, 0.12f), 1);
 
     float open = g_open;
     if (g_view < 0.999f) { g_open = open * (1 - g_view); PaintMixer(); }
@@ -410,6 +451,15 @@ static void PaintSettings() {
     setting(L"Intensidad del desenfoque", L"Sobre el fondo que había al abrir",
             BLUR_Y, g_blur, 1, g_drag == DRAG_BLUR);
     setting(L"Oscurecer el fondo", L"Más alto, más legible", TINT_Y, g_tint, 1, g_drag == DRAG_TINT);
+
+    if (g_system.empty()) return;
+    App& sys = g_system[0];
+    Text(sys.name.c_str(), g_fText, {SL_X0 - 6, SYS_Y - 30, W - PAD, SYS_Y - 10}, 0xFFFFFF);
+    Slider(SL_X0, SET_X1, SYS_Y, sys.level, sys.muted ? 0 : sys.peak, g_drag == DRAG_SYSTEM);
+    wchar_t pct[16];
+    swprintf_s(pct, L"%d %%", (int)lroundf(sys.level * 100));
+    Text(pct, g_fSmallR, {SET_X1 + 4, SYS_Y - 8, W - PAD, SYS_Y + 10}, 0xFFFFFF, 0.65f);
+    DrawIcon(sys.key, Square(PAD + 18, SYS_Y - 12, ICON), 1);
 }
 
 static void PaintMixer() {
@@ -428,8 +478,7 @@ static void PaintMixer() {
         Text(pct, g_fSmallR, {SL_X1 + 6, top + 30, SL_X1 + 36, top + 48}, 0xFFFFFF, 0.65f);
     };
     row(LIST_TOP, masterMute ? L"Volumen general (silenciado)" : L"Volumen general", master, 0, g_drag == DRAG_MASTER);
-    D2D1_RECT_F spk = Square(PAD + 18, LIST_TOP + ROW / 2, 24);
-    Text(masterMute ? L"\uE74F" : L"\uE767", g_fTextC, spk, 0xFFFFFF);
+    DrawIcon(kMasterKey, Square(PAD + 18, LIST_TOP + ROW / 2, ICON * VisualOf(kMasterKey).zoom), 1);
 
     g_rt->PushAxisAlignedClip({0, LIST_TOP + ROW, W, g_height - 6}, D2D1_ANTIALIAS_MODE_ALIASED);
     for (int i = 0; i < (int)g_apps.size(); i++) {
@@ -446,8 +495,6 @@ static void PaintMixer() {
         g_open = save;
     }
     g_rt->PopAxisAlignedClip();
-    if (g_apps.empty())
-        Text(L"Ninguna aplicación está usando el audio", g_fSmallC, {PAD, LIST_TOP + ROW + 8, W - PAD, LIST_TOP + ROW + 28}, 0xFFFFFF, 0.6f);
 
 }
 
@@ -465,10 +512,10 @@ static void Fit() {
     GetMonitorInfoW(MonitorFromPoint(g_anchor, MONITOR_DEFAULTTONEAREST), &mi);
     float scale = g_dpi / 96;
     float maxH = (mi.rcWork.bottom - mi.rcWork.top) / scale - 24;
-    float content = LIST_TOP + ROW * (std::max<size_t>(g_apps.size(), 1) + 1) + 10;
-    if (g_apps.empty()) content -= 16;
-    g_height = std::min(std::max(content, MIN_H), maxH);
-    g_scroll = std::clamp(g_scroll, 0.f, std::max(0.f, content - g_height));
+    float content = LIST_TOP + ROW * (g_apps.size() + 1) + 10;
+    float list = std::min(content, maxH);
+    g_height = list + (SETTINGS_H - list) * g_view;
+    g_scroll = std::clamp(g_scroll, 0.f, std::max(0.f, content - list));
     int w = (int)lroundf(W * scale), h = (int)lroundf(g_height * scale);
     if (w != g_pxW || h != g_pxH) {
         BITMAPINFO bi = {{sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB}};
@@ -508,7 +555,6 @@ static void Tick() {
         Fit();
         dirty = true;
     }
-    anim |= Approach(g_view, g_settings ? 1.f : 0.f, dt, 14);
     for (int i = 0; i < (int)g_apps.size(); i++) {
         App& app = g_apps[i];
         float peak = 0;
@@ -523,6 +569,19 @@ static void Tick() {
         anim |= Approach(v.zoom, 1 + 0.5f * closeness, dt, 18);
         anim |= Approach(v.fade, 1, dt, 12);
         anim |= Approach(v.mute, app.muted ? 1.f : 0.f, dt, 14);
+    }
+    BOOL masterMute = FALSE;
+    if (g_master) g_master->GetMute(&masterMute);
+    float nearMaster = g_mx >= 0 && g_mx < SL_X0 - 6 && !g_settings
+        ? std::max(0.f, 1 - fabsf(g_my - (LIST_TOP + ROW / 2)) / (ROW * 1.4f)) : 0;
+    anim |= Approach(VisualOf(kMasterKey).zoom, 1 + 0.35f * nearMaster, dt, 18);
+    anim |= Approach(VisualOf(kMasterKey).mute, masterMute ? 1.f : 0.f, dt, 14);
+    for (auto& app : g_system) {
+        float peak = 0;
+        for (auto* m : app.meter) { float p = 0; if (SUCCEEDED(m->GetPeakValue(&p))) peak = std::max(peak, p); }
+        float shown = std::max(peak, app.peak - dt * 2);
+        if (shown != app.peak) { app.peak = shown; dirty |= g_settings; }
+        anim |= Approach(VisualOf(app.key).mute, app.muted ? 1.f : 0.f, dt, 14);
     }
     if (anim || dirty) Render();
     SetInterval(anim || g_drag ? 15 : 50);
@@ -542,6 +601,10 @@ static int RowAt(float y) {
 }
 
 static void DragTo(float x) {
+    if (g_drag == DRAG_SYSTEM) {
+        if (!g_system.empty()) SetLevel(g_system[0], (x - SL_X0) / (SET_X1 - SL_X0));
+        return;
+    }
     if (g_drag == DRAG_BLUR || g_drag == DRAG_TINT) {
         int v = (int)lroundf(std::clamp((x - SET_X0) / (SET_X1 - SET_X0), 0.f, 1.f) * 100);
         if (g_drag == DRAG_TINT) g_tint = v;
@@ -557,11 +620,34 @@ static void DragTo(float x) {
     }
 }
 
+// Cambio de vista: se funden y el panel cambia de alto, un fotograma por refresco de pantalla.
+static void SwitchView(bool settings) {
+    g_settings = settings;
+    const float from = g_view, to = settings ? 1.f : 0.f;
+    LARGE_INTEGER freq, start, now;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&start);
+    float t = 0;
+    while (t < 1) {
+        DwmFlush();
+        QueryPerformanceCounter(&now);
+        t = std::min(1.f, (float)(now.QuadPart - start.QuadPart) / freq.QuadPart / 0.22f);
+        float left = 1 - t;
+        g_view = from + (to - from) * (1 - left * left * left);
+        Fit();
+        Render();
+    }
+}
+
 static void MouseDown(float x, float y) {
     if (fabsf(x - (g_settings ? GEAR_HOME : GEAR_X)) < 16 && fabsf(y - GEAR_Y) < 16) {
-        g_settings = !g_settings;
+        SwitchView(!g_settings);
     } else if (g_settings) {
-        if (fabsf(y - BLUR_Y) < 14) g_drag = DRAG_BLUR;
+        if (!g_system.empty() && fabsf(y - (SYS_Y - 8)) < 20) {
+            if (x < SL_X0 - 8) ToggleMute(g_system[0]);
+            else if (x <= SET_X1 + 8) g_drag = DRAG_SYSTEM;
+        }
+        else if (fabsf(y - BLUR_Y) < 14) g_drag = DRAG_BLUR;
         else if (fabsf(y - TINT_Y) < 14) g_drag = DRAG_TINT;
     } else if (y >= LIST_TOP && y < LIST_TOP + ROW) {
         if (x < SL_X0 - 8 && g_master) {
@@ -581,7 +667,10 @@ static void MouseDown(float x, float y) {
 }
 
 static void Wheel(float x, float y, float steps) {
-    if (g_settings) return;
+    if (g_settings) {
+        if (!g_system.empty() && fabsf(y - (SYS_Y - 8)) < 20) SetLevel(g_system[0], g_system[0].level + steps * 0.02f);
+        return;
+    }
     float delta = steps * 0.02f;
     if (y >= LIST_TOP && y < LIST_TOP + ROW && g_master) {
         float v = 0;
@@ -611,7 +700,9 @@ static void FreePanel() {
     for (auto& v : g_visuals) Release(v.icon);
     std::vector<Visual>().swap(g_visuals);
     FreeApps(g_apps);
+    FreeApps(g_system);
     std::vector<App>().swap(g_apps);
+    std::vector<App>().swap(g_system);
     Release(g_master);
     Release(g_devices);
     Release(g_brush);
@@ -686,7 +777,7 @@ static LRESULT CALLBACK UiProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_KEYDOWN:
-        if (w == VK_ESCAPE) { if (g_settings) { g_settings = false; Wake(); } else ClosePanel(); }
+        if (w == VK_ESCAPE) { if (g_settings) { SwitchView(false); Wake(); } else ClosePanel(); }
         return 0;
     case WM_ACTIVATE:
         if (LOWORD(w) == WA_INACTIVE) PostMessageW(h, WM_CLOSE, 0, 0);
