@@ -42,6 +42,29 @@ def app_icon(size):
     return tile
 
 
+def system_icon(size):
+    """Sonidos del sistema: campana blanca sobre una ficha rosa, al estilo de los iconos de macOS."""
+    n = size * SS
+    top, bottom = (255, 105, 130), (229, 35, 90)
+    grad = Image.new("RGBA", (1, n))
+    for y in range(n):
+        t = y / (n - 1)
+        grad.putpixel((0, y), tuple(round(a + (b - a) * t) for a, b in zip(top, bottom)) + (255,))
+    mask = Image.new("L", (n, n))
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, n - 1, n - 1), radius=n * 0.23, fill=255)
+    img = Image.new("RGBA", (n, n))
+    img.paste(grad.resize((n, n)), mask=mask)
+    d = ImageDraw.Draw(img)
+    box = lambda x0, y0, x1, y1: (x0 * n / 100, y0 * n / 100, x1 * n / 100, y1 * n / 100)
+    d.ellipse(box(45, 15, 55, 25), fill="white")                     # asa
+    d.pieslice(box(29, 21, 71, 63), 180, 360, fill="white")          # cúpula
+    d.rectangle(box(29, 42, 71, 62), fill="white")
+    d.polygon([(x * n / 100, y * n / 100) for x, y in ((29, 58), (71, 58), (80, 70), (20, 70))], fill="white")
+    d.rounded_rectangle(box(19, 67, 81, 73), radius=n * 0.03, fill="white")  # borde
+    d.pieslice(box(41, 68, 59, 86), 0, 180, fill="white")            # badajo
+    return img.resize((size, size), Image.LANCZOS)
+
+
 def save_ico(name, render):
     images = [render(s) for s in SIZES]
     images[-1].save(HERE / name, sizes=[(s, s) for s in SIZES], append_images=images[:-1])
@@ -59,6 +82,7 @@ def svg(name, fill, body, leg, tile=""):
 
 if __name__ == "__main__":
     save_ico("apolo.ico", app_icon)
+    save_ico("system.ico", system_icon)
     # Bandeja: monocromo como los iconos de sistema; la pata en sombra conserva el relieve.
     save_ico("tray-dark.ico", lambda s: mark(s, (255, 255, 255, 255), (255, 255, 255, 190), 1.0))
     save_ico("tray-light.ico", lambda s: mark(s, (26, 26, 26, 255), (26, 26, 26, 190), 1.0))

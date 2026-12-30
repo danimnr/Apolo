@@ -255,8 +255,9 @@ static ID2D1Bitmap* LoadIconBitmap(const std::wstring& key) {
     constexpr int N = 64;
     HICON icon = nullptr;
     if (key != kSystemKey) SHDefExtractIconW(key.c_str(), 0, 0, &icon, nullptr, N);
+    else icon = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(4), IMAGE_ICON, N, N, LR_DEFAULTCOLOR);
     bool own = icon != nullptr;
-    if (!icon) icon = LoadIconW(nullptr, key == kSystemKey ? IDI_INFORMATION : IDI_APPLICATION);
+    if (!icon) icon = LoadIconW(nullptr, IDI_APPLICATION);
 
     BITMAPINFO bi = {{sizeof(BITMAPINFOHEADER), N, -N, 1, 32, BI_RGB}};
     UINT32* bits = nullptr;
@@ -594,8 +595,16 @@ static void Wheel(float x, float y, float steps) {
 }
 
 // ------------------------------------------------------------------ panel
+static void Animate(bool opening);
+
 static void ClosePanel() {
-    if (g_ui) DestroyWindow(g_ui);
+    static bool closing;
+    if (!g_ui || closing) return;
+    closing = true;
+    KillTimer(g_ui, TIMER_ID);
+    Animate(false);
+    DestroyWindow(g_ui);
+    closing = false;
 }
 
 static void FreePanel() {
@@ -682,31 +691,39 @@ static LRESULT CALLBACK UiProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_ACTIVATE:
         if (LOWORD(w) == WA_INACTIVE) PostMessageW(h, WM_CLOSE, 0, 0);
         return 0;
+    case WM_CLOSE: ClosePanel(); return 0;
     case WM_DESTROY: FreePanel(); return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }
 
-// Entrada como la de los desplegables de Windows: el panel ya dibujado sube unos píxeles y frena.
-// Un fotograma por refresco de pantalla (DwmFlush); dura poco, así que no hace falta un temporizador.
-constexpr float SLIDE_DIPS = 32, SLIDE_SECONDS = 0.18f;
+// Entrada y salida al estilo de Windows 11: el panel entero se funde mientras sube (o baja) unos píxeles.
+// Un paso por refresco de pantalla (DwmFlush); duran poco, así que no hace falta un temporizador.
+constexpr float SLIDE_DIPS = 40, IN_SECONDS = 0.26f, OUT_SECONDS = 0.15f;
 
-static void MoveBy(float dips) {
-    SetWindowPos(g_ui, nullptr, g_anchor.x - g_pxW, g_anchor.y - g_pxH + (int)lroundf(dips * g_dpi / 96),
+// shown ∈ [0, 1] es la opacidad; rest ∈ [0, 1] lo que falta por subir.
+static void Pose(float shown, float rest) {
+    SetLayeredWindowAttributes(g_ui, 0, (BYTE)lroundf(shown * 255), LWA_ALPHA);
+    SetWindowPos(g_ui, nullptr, g_anchor.x - g_pxW,
+                 g_anchor.y - g_pxH + (int)lroundf(SLIDE_DIPS * rest * g_dpi / 96),
                  0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
-static void SlideIn() {
+static void Animate(bool opening) {
     LARGE_INTEGER freq, start, now;
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&start);
+    const float length = opening ? IN_SECONDS : OUT_SECONDS;
     float t = 0;
     while (t < 1) {
-        QueryPerformanceCounter(&now);
-        t = std::min(1.f, (float)(now.QuadPart - start.QuadPart) / freq.QuadPart / SLIDE_SECONDS);
-        float rest = 1 - t;
-        MoveBy(SLIDE_DIPS * rest * rest * rest);
         DwmFlush();
+        QueryPerformanceCounter(&now);
+        t = std::min(1.f, (float)(now.QuadPart - start.QuadPart) / freq.QuadPart / length);
+        float left = 1 - t;
+        if (opening)  // frena al llegar; la opacidad va algo por delante del movimiento
+            Pose(1 - left * left * left, left * left * left * left);
+        else          // sale acelerando
+            Pose(1 - t * t, t * t * t * 0.6f);
     }
 }
 
@@ -718,7 +735,7 @@ static void OpenPanel() {
     GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mi);
 
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&g_devices)))) return;
-    g_ui = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kUiClass, L"Apolo", WS_POPUP | WS_THICKFRAME,
+    g_ui = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, kUiClass, L"Apolo", WS_POPUP | WS_THICKFRAME,
                            mi.rcWork.right - 1, mi.rcWork.bottom - 1, 1, 1, nullptr, nullptr, g_inst, nullptr);
     g_dpi = (float)GetDpiForWindow(g_ui);
     int margin = MulDiv(12, (int)g_dpi, 96);
@@ -762,17 +779,14 @@ static void OpenPanel() {
     CaptureBehind(g_anchor.x - g_pxW, g_anchor.y - maxPx, g_pxW, maxPx);
     BuildBackground();
     for (auto& app : g_apps) VisualOf(app.key).fade = 1;  // lo que ya suena sale dibujado desde el principio
-    // Oculta por DWM hasta tener el primer fotograma pintado: así no asoma un fondo en blanco.
-    BOOL on = TRUE, off = FALSE;
-    DwmSetWindowAttribute(g_ui, DWMWA_TRANSITIONS_FORCEDISABLED, &on, sizeof(on));
-    DwmSetWindowAttribute(g_ui, DWMWA_CLOAK, &on, sizeof(on));
+    // Se muestra totalmente transparente, se pinta el primer fotograma y entonces entra.
+    BOOL still = TRUE;
+    DwmSetWindowAttribute(g_ui, DWMWA_TRANSITIONS_FORCEDISABLED, &still, sizeof(still));
+    Pose(0, 1);
     ShowWindow(g_ui, SW_SHOW);
     SetForegroundWindow(g_ui);
     Wake();
-    MoveBy(SLIDE_DIPS);
-    DwmFlush();
-    DwmSetWindowAttribute(g_ui, DWMWA_CLOAK, &off, sizeof(off));
-    SlideIn();
+    Animate(true);
 }
 
 // ------------------------------------------------------------------ bandeja

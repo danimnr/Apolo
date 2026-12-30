@@ -1,11 +1,12 @@
-// Recursos: el primer icono es el del ejecutable; 2 y 3 son los de bandeja según el tema.
+// Recursos: el primer icono es el del ejecutable; 2 y 3 son los de bandeja según el tema; 4, sonidos del sistema.
 1 ICON "assets/apolo.ico"
 2 ICON "assets/tray-dark.ico"
 3 ICON "assets/tray-light.ico"
+4 ICON "assets/system.ico"   // sonidos del sistema
 
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION 1,1,0,0
+PRODUCTVERSION 1,1,0,0
 FILEOS 0x40004L
 FILETYPE 0x1L
 {
@@ -15,8 +16,8 @@ FILETYPE 0x1L
         {
             VALUE "FileDescription", "Apolo"
             VALUE "ProductName", "Apolo"
-            VALUE "FileVersion", "1.0.0"
-            VALUE "ProductVersion", "1.0.0"
+            VALUE "FileVersion", "1.1.0"
+            VALUE "ProductVersion", "1.1.0"
             VALUE "OriginalFilename", "Apolo.exe"
         }
     }
