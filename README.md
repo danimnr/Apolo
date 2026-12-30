@@ -56,10 +56,9 @@ audio; solo queda el icono. El dibujo es por software, sin cargar el controlador
 
 ## Diseño
 
-- Fondo desenfocado, fundidos, iconos que crecen al pasar el ratón y un engranaje que viaja hasta el título.
+- Fondo desenfocado con intensidad ajustable, sobre lo que había detrás al abrir.
+- El panel entra con una subida corta; los iconos crecen al pasar el ratón y el engranaje viaja hasta el título.
 - El icono de bandeja es monocromo y cambia con el tema claro u oscuro.
-- **Desenfoque en vivo** (por defecto): el acrílico de Windows; su intensidad no se puede cambiar.
-- **Intensidad ajustable**: desenfoque propio sobre una foto del fondo tomada al abrir; la foto no se mueve.
 
 ## Privacidad y seguridad
 

@@ -64,23 +64,12 @@ static cairo_surface_t* g_back;      // la misma, desenfocada
 static int g_winY, g_shotY;
 static gint64 g_openedAt;
 
-// Animación de entrada, igual que en Windows: sube, las filas entran en cascada y una capa oscura se disuelve.
-constexpr double SLIDE_TIME = 0.30, REVEAL_TIME = 0.45, SLIDE_PX = 44;
+// Entrada: el panel ya dibujado sube unos píxeles y frena, al ritmo de la pantalla.
+constexpr double SLIDE_SECONDS = 0.18, SLIDE_PX = 32;
 
-static double Age() { return (g_get_monotonic_time() - g_openedAt) / 1e6; }
-
-static double EaseOut(double t) {
-    double r = 1 - std::clamp(t, 0.0, 1.0);
-    return 1 - r * r * r;
-}
-
-static double SlideOffset() { return (1 - EaseOut(Age() / SLIDE_TIME)) * SLIDE_PX; }
-
-// Devuelve la opacidad de la fila n y el desplazamiento con el que entra.
-static double EnterRow(cairo_t* cr, int n) {
-    double e = EaseOut((Age() - 0.04 - n * 0.035) / 0.24);
-    cairo_translate(cr, 0, (1 - e) * 14);
-    return e;
+static double SlideOffset() {
+    double rest = 1 - std::clamp((g_get_monotonic_time() - g_openedAt) / 1e6 / SLIDE_SECONDS, 0.0, 1.0);
+    return rest * rest * rest * SLIDE_PX;
 }
 
 static void Refresh();
@@ -131,6 +120,8 @@ static void FreeMeter(Meter& m) {
     pa_stream_unref(m.stream);
 }
 
+static Visual& VisualOf(const std::string& key);
+
 static void OnInput(pa_context*, const pa_sink_input_info* in, int eol, void*) {
     if (eol) {
         for (auto& a : g_pending)
@@ -144,6 +135,8 @@ static void OnInput(pa_context*, const pa_sink_input_info* in, int eol, void*) {
             int c = g_utf8_collate(a.name.c_str(), b.name.c_str());
             return c ? c < 0 : a.key < b.key;
         });
+        if (g_apps.empty())  // primera lista: sale dibujada, sin fundido
+            for (auto& a : g_pending) VisualOf(a.key).fade = 1;
         g_apps.swap(g_pending);
         g_pending.clear();
         for (size_t i = 0; i < g_meters.size();) {
@@ -462,13 +455,8 @@ static void Row(cairo_t* cr, double top, const char* name, double level, double 
 static void PaintMixer(cairo_t* cr) {
     Text(cr, "Apolo", PAD, 13, 160, 16, 0xFFFFFF, 1, LEFT, PANGO_WEIGHT_SEMIBOLD);
     Text(cr, "Esc", W / 2, 17, GEAR_X - 20 - W / 2, 11, 0xFFFFFF, 0.45, RIGHT);
-    double base = g_open;
-    cairo_save(cr);
-    g_open = base * EnterRow(cr, 0);
     Row(cr, LIST_TOP, g_masterMute ? "Volumen general (silenciado)" : "Volumen general", g_master, 0, g_drag == DRAG_MASTER);
     Speaker(cr, PAD + 18, LIST_TOP + ROW / 2, g_masterMute);
-    cairo_restore(cr);
-    g_open = base;
 
     cairo_save(cr);
     cairo_rectangle(cr, 0, LIST_TOP + ROW, W, g_height - 6 - LIST_TOP - ROW);
@@ -479,8 +467,7 @@ static void PaintMixer(cairo_t* cr) {
         double top = RowTop(i);
         if (top > g_height || top + ROW < LIST_TOP + ROW) continue;
         Visual& v = VisualOf(app.key);
-        cairo_save(cr);
-        g_open = open * v.fade * EnterRow(cr, i + 1);
+        g_open = open * v.fade;
         if (g_my >= top && g_my < top + ROW && g_my >= LIST_TOP + ROW) {
             Color(cr, 0xFFFFFF, 0.06);
             RoundRect(cr, PAD - 6, top + 2, W - 2 * PAD + 12, ROW - 4, 8);
@@ -499,7 +486,6 @@ static void PaintMixer(cairo_t* cr) {
         }
         if (v.mute > 0.01)
             Line(cr, cx - side / 2 + 2, cy + side / 2 - 2, cx + side / 2 - 2, cy - side / 2 + 2, 2.5, 0xFF6B6B, v.mute);
-        cairo_restore(cr);
         g_open = open;
     }
     cairo_restore(cr);
@@ -536,13 +522,11 @@ static gboolean OnDraw(GtkWidget*, cairo_t* cr, gpointer) {
         cairo_clip(cr);
     }
     if (g_back) {
-        cairo_set_source_surface(cr, g_back, 0, g_shotY - g_winY - SlideOffset());  // la foto no se mueve
+        cairo_set_source_surface(cr, g_back, 0, g_shotY - g_winY);
         cairo_paint(cr);
     }
     double tint = g_tint / 100.0;
     if (!composited && !g_back) tint = 1;
-    double reveal = std::clamp(Age() / REVEAL_TIME, 0.0, 1.0);
-    tint += (1 - tint) * (1 - reveal * reveal * (3 - 2 * reveal));
     cairo_set_source_rgba(cr, 0x1C / 255.0, 0x1C / 255.0, 0x22 / 255.0, tint);
     cairo_paint(cr);
 
@@ -615,10 +599,6 @@ static gboolean Tick(gpointer) {
     double dt = std::min(0.05, (now - g_lastTick) / 1e6);
     g_lastTick = now;
     bool anim = false, dirty = false;
-    if (Age() < 0.7) {
-        anim = true;
-        gtk_window_move(GTK_WINDOW(g_win), g_anchorRight - (int)W, g_winY + (int)lround(SlideOffset()));
-    }
     anim |= Approach(g_view, g_settings ? 1 : 0, dt, 14);
     for (int i = 0; i < (int)g_apps.size(); i++) {
         App& app = g_apps[i];
@@ -751,7 +731,6 @@ static void OpenPanel() {
     LoadSettings();
     g_open = 1;
     g_view = g_scroll = 0;
-    g_openedAt = g_get_monotonic_time();
     g_settings = false;
     g_mx = g_my = -1000;
     g_win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
@@ -806,6 +785,11 @@ static void OpenPanel() {
     g_openedAt = g_get_monotonic_time();
     gtk_widget_show_all(g_win);
     gtk_window_present(w);
+    gtk_widget_add_tick_callback(g_win, +[](GtkWidget* win, GdkFrameClock*, gpointer) -> gboolean {
+        double offset = SlideOffset();
+        gtk_window_move(GTK_WINDOW(win), g_anchorRight - (int)W, g_winY + (int)lround(offset));
+        return offset > 0 ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+    }, nullptr, nullptr);
     g_lastTick = g_get_monotonic_time();
     Wake();
 }

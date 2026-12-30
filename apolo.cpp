@@ -195,9 +195,8 @@ static void ToggleMute(App& a) {
     for (auto* s : a.vol) s->SetMute(a.muted, nullptr);
 }
 
-// Ajustes del fondo. "En vivo" usa el acrílico de DWM (intensidad fija); si no, se desenfoca
-// una captura de lo que había detrás al abrir, con la intensidad que elija el usuario.
-static bool g_live = true, g_settings;
+// Ajustes del fondo: se desenfoca una captura de lo que había detrás al abrir.
+static bool g_settings;
 static int g_blur = 60, g_tint = 45;  // 0..100
 static float g_view;                  // fundido entre mezclador (0) y ajustes (1)
 static std::vector<UINT32> g_shot;
@@ -215,7 +214,7 @@ static int RegNumber(const wchar_t* name, int fallback) {
 
 static void SaveSettings() {
     const struct { const wchar_t* name; DWORD value; } all[] =
-        {{L"Live", g_live}, {L"Blur", (DWORD)g_blur}, {L"Tint", (DWORD)g_tint}};
+        {{L"Blur", (DWORD)g_blur}, {L"Tint", (DWORD)g_tint}};
     for (auto& s : all) RegSetKeyValueW(HKEY_CURRENT_USER, kRegKey, s.name, REG_DWORD, &s.value, sizeof(DWORD));
 }
 
@@ -238,27 +237,7 @@ static float g_dpi = 96, g_height = 300, g_scroll, g_open;
 static POINT g_anchor;  // esquina inferior derecha del panel, en px
 static float g_mx = -1000, g_my = -1000;
 static ULONGLONG g_lastTick, g_lastRefresh;
-static LARGE_INTEGER g_openedAt;
-
-// Animación de entrada: el panel sube, las filas entran en cascada y una capa oscura se disuelve,
-// que además tapa el instante en que el acrílico de DWM aparece más claro (se veía como un destello).
-constexpr float SLIDE_TIME = 0.30f, REVEAL_TIME = 0.45f, SLIDE_DIPS = 44;
-
-static float Age() {
-    LARGE_INTEGER now, freq;
-    QueryPerformanceCounter(&now);
-    QueryPerformanceFrequency(&freq);
-    return (float)(now.QuadPart - g_openedAt.QuadPart) / freq.QuadPart;
-}
-
-static float EaseOut(float t) {
-    float r = 1 - std::clamp(t, 0.f, 1.f);
-    return 1 - r * r * r;
-}
-
-static float SlideOffset() { return (1 - EaseOut(Age() / SLIDE_TIME)) * SLIDE_DIPS; }
 static UINT g_interval;
-
 enum Drag { DRAG_NONE, DRAG_MASTER, DRAG_APP, DRAG_BLUR, DRAG_TINT };
 static Drag g_drag;
 static std::wstring g_dragKey;
@@ -339,7 +318,7 @@ static void BoxLine(const UINT32* src, UINT32* dst, int n, int step, int radius)
 
 static void BuildBackground() {
     Release(g_back);
-    if (g_live || g_shot.empty()) return;
+    if (g_shot.empty()) return;
     std::vector<UINT32> a = g_shot, b(a.size());
     int radius = (int)lroundf(g_blur * 0.24f * g_dpi / 96);
     for (int pass = 0; pass < 3; pass++) {  // tres pasadas de caja ≈ gaussiano
@@ -387,7 +366,7 @@ static void Slider(float x0, float x1, float y, float value, float peak, bool ho
 static float RowTop(int i) { return LIST_TOP + ROW * (i + 1) - g_scroll; }  // fila 0 = volumen general (fija)
 constexpr float SL_X0 = PAD + 52, SL_X1 = W - PAD - 40;
 constexpr float GEAR_X = W - PAD - 10, GEAR_HOME = PAD + 10, GEAR_Y = 24;
-constexpr float LIVE_Y = 76, BLUR_Y = 150, TINT_Y = 228, SET_X0 = PAD + 8, SET_X1 = W - PAD - 52;
+constexpr float BLUR_Y = 100, TINT_Y = 178, SET_X0 = PAD + 8, SET_X1 = W - PAD - 52;
 
 static void PaintMixer();
 static void PaintSettings();
@@ -396,16 +375,12 @@ static void Paint() {
     RECT px = {0, 0, g_pxW, g_pxH};
     g_rt->BindDC(g_mem, &px);
     g_rt->BeginDraw();
-    g_rt->Clear(D2D1::ColorF(0, 0.f));  // transparente: el desenfoque acrílico lo pone DWM
+    g_rt->Clear(D2D1::ColorF(0x202024));  // base por si no hubiera captura del fondo
     if (g_back) {  // la captura cubre la altura máxima; el panel ocupa su parte inferior
         float h = g_shotH * 96 / g_dpi;
-        float y = g_height - h - SlideOffset();  // la foto se queda quieta aunque el panel se mueva
-        g_rt->DrawBitmap(g_back, {0, y, W, y + h}, 1);
+        g_rt->DrawBitmap(g_back, {0, g_height - h, W, g_height}, 1);
     }
-    float tint = std::min(0.95f, g_tint / 100.f);
-    float reveal = std::clamp(Age() / REVEAL_TIME, 0.f, 1.f);
-    float cover = 1 - reveal * reveal * (3 - 2 * reveal);
-    g_rt->FillRectangle({0, 0, W, g_height}, Color(0x1A1A1F, tint + (1 - tint) * cover));
+    g_rt->FillRectangle({0, 0, W, g_height}, Color(0x101014, std::min(0.95f, g_tint / 100.f)));
 
     float open = g_open;
     if (g_view < 0.999f) { g_open = open * (1 - g_view); PaintMixer(); }
@@ -416,21 +391,9 @@ static void Paint() {
     if (g_rt->EndDraw() == D2DERR_RECREATE_TARGET) InvalidateRect(g_ui, nullptr, FALSE);
 }
 
-// Entrada escalonada de la fila n: aparece subiendo unos píxeles.
-static float EnterRow(int n) {
-    float e = EaseOut((Age() - 0.04f - n * 0.035f) / 0.24f);
-    g_rt->SetTransform(D2D1::Matrix3x2F::Translation(0, (1 - e) * 14));
-    return e;
-}
-
 static void PaintSettings() {
     Text(L"Ajustes", g_fTitle, {GEAR_HOME + 18, 12, W / 2 + 40, 36}, 0xFFFFFF);
     Text(L"Esc para volver", g_fSmallR, {W / 2, 16, W - PAD, 36}, 0xFFFFFF, 0.45f);
-
-    Text(L"Desenfoque en vivo", g_fText, {PAD, LIVE_Y - 18, W - 80, LIVE_Y}, 0xFFFFFF);
-    Text(L"El de Windows: sigue al fondo, intensidad fija", g_fSmall, {PAD, LIVE_Y + 2, W - 70, LIVE_Y + 20}, 0xFFFFFF, 0.55f);
-    RoundRect({W - PAD - 40, LIVE_Y - 10, W - PAD, LIVE_Y + 10}, 10, g_live ? 0x60CDFF : 0xFFFFFF, g_live ? 1.f : 0.2f);
-    g_rt->FillEllipse(D2D1::Ellipse({W - PAD - (g_live ? 10.f : 30.f), LIVE_Y}, 7, 7), Color(g_live ? 0x000000 : 0xFFFFFF));
 
     auto setting = [](const wchar_t* name, const wchar_t* help, float y, int value, float alpha, bool hot) {
         Text(name, g_fText, {PAD, y - 34, W - PAD, y - 14}, 0xFFFFFF, alpha);
@@ -443,8 +406,8 @@ static void PaintSettings() {
         Text(pct, g_fSmallR, {SET_X1 + 4, y - 8, W - PAD, y + 10}, 0xFFFFFF, 0.65f);
         Text(help, g_fSmall, {PAD, y + 12, W - PAD, y + 30}, 0xFFFFFF, 0.55f);
     };
-    setting(L"Intensidad del desenfoque", L"Al moverlo se usa una foto fija del fondo, tomada al abrir",
-            BLUR_Y, g_blur, g_live ? 0.4f : 1.f, g_drag == DRAG_BLUR);
+    setting(L"Intensidad del desenfoque", L"Sobre el fondo que había al abrir",
+            BLUR_Y, g_blur, 1, g_drag == DRAG_BLUR);
     setting(L"Oscurecer el fondo", L"Más alto, más legible", TINT_Y, g_tint, 1, g_drag == DRAG_TINT);
 }
 
@@ -463,12 +426,9 @@ static void PaintMixer() {
         swprintf_s(pct, L"%d", (int)lroundf(level * 100));
         Text(pct, g_fSmallR, {SL_X1 + 6, top + 30, SL_X1 + 36, top + 48}, 0xFFFFFF, 0.65f);
     };
-    float base = g_open;
-    g_open = base * EnterRow(0);
     row(LIST_TOP, masterMute ? L"Volumen general (silenciado)" : L"Volumen general", master, 0, g_drag == DRAG_MASTER);
     D2D1_RECT_F spk = Square(PAD + 18, LIST_TOP + ROW / 2, 24);
     Text(masterMute ? L"\uE74F" : L"\uE767", g_fTextC, spk, 0xFFFFFF);
-    g_open = base;
 
     g_rt->PushAxisAlignedClip({0, LIST_TOP + ROW, W, g_height - 6}, D2D1_ANTIALIAS_MODE_ALIASED);
     for (int i = 0; i < (int)g_apps.size(); i++) {
@@ -477,14 +437,13 @@ static void PaintMixer() {
         if (top > g_height || top + ROW < LIST_TOP + ROW) continue;
         Visual& v = VisualOf(app.key);
         float save = g_open;
-        g_open *= v.fade * EnterRow(i + 1);
+        g_open *= v.fade;
         if (g_my >= top && g_my < top + ROW && g_my >= LIST_TOP + ROW)
             RoundRect({PAD - 6, top + 2, W - PAD + 6, top + ROW - 2}, 8, 0xFFFFFF, 0.06f);
         row(top, app.name.c_str(), app.level, app.muted ? 0 : app.peak, g_drag == DRAG_APP && g_dragKey == app.key);
         DrawIcon(app.key, Square(PAD + 18, top + ROW / 2, ICON * v.zoom), 1);
         g_open = save;
     }
-    g_rt->SetTransform(D2D1::Matrix3x2F::Identity());
     g_rt->PopAxisAlignedClip();
     if (g_apps.empty())
         Text(L"Ninguna aplicación está usando el audio", g_fSmallC, {PAD, LIST_TOP + ROW + 8, W - PAD, LIST_TOP + ROW + 28}, 0xFFFFFF, 0.6f);
@@ -548,12 +507,6 @@ static void Tick() {
         Fit();
         dirty = true;
     }
-    if (Age() < 0.7f) {
-        anim = true;
-        SetWindowPos(g_ui, nullptr, g_anchor.x - g_pxW,
-                     g_anchor.y - g_pxH + (int)lroundf(SlideOffset() * g_dpi / 96), 0, 0,
-                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-    }
     anim |= Approach(g_view, g_settings ? 1.f : 0.f, dt, 14);
     for (int i = 0; i < (int)g_apps.size(); i++) {
         App& app = g_apps[i];
@@ -587,16 +540,11 @@ static int RowAt(float y) {
     return i < (int)g_apps.size() ? i : -1;
 }
 
-static void SetLive(bool live) {
-    g_live = live;
-    BuildBackground();
-}
-
 static void DragTo(float x) {
     if (g_drag == DRAG_BLUR || g_drag == DRAG_TINT) {
         int v = (int)lroundf(std::clamp((x - SET_X0) / (SET_X1 - SET_X0), 0.f, 1.f) * 100);
         if (g_drag == DRAG_TINT) g_tint = v;
-        else if (g_live || v != g_blur) { g_blur = v; SetLive(false); }
+        else if (v != g_blur) { g_blur = v; BuildBackground(); }
         return;
     }
     float v = std::clamp((x - SL_X0) / (SL_X1 - SL_X0), 0.f, 1.f);
@@ -612,8 +560,7 @@ static void MouseDown(float x, float y) {
     if (fabsf(x - (g_settings ? GEAR_HOME : GEAR_X)) < 16 && fabsf(y - GEAR_Y) < 16) {
         g_settings = !g_settings;
     } else if (g_settings) {
-        if (fabsf(y - LIVE_Y) < 22) { SetLive(!g_live); SaveSettings(); }
-        else if (fabsf(y - BLUR_Y) < 14) g_drag = DRAG_BLUR;
+        if (fabsf(y - BLUR_Y) < 14) g_drag = DRAG_BLUR;
         else if (fabsf(y - TINT_Y) < 14) g_drag = DRAG_TINT;
     } else if (y >= LIST_TOP && y < LIST_TOP + ROW) {
         if (x < SL_X0 - 8 && g_master) {
@@ -740,6 +687,29 @@ static LRESULT CALLBACK UiProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
+// Entrada como la de los desplegables de Windows: el panel ya dibujado sube unos píxeles y frena.
+// Un fotograma por refresco de pantalla (DwmFlush); dura poco, así que no hace falta un temporizador.
+constexpr float SLIDE_DIPS = 32, SLIDE_SECONDS = 0.18f;
+
+static void MoveBy(float dips) {
+    SetWindowPos(g_ui, nullptr, g_anchor.x - g_pxW, g_anchor.y - g_pxH + (int)lroundf(dips * g_dpi / 96),
+                 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static void SlideIn() {
+    LARGE_INTEGER freq, start, now;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&start);
+    float t = 0;
+    while (t < 1) {
+        QueryPerformanceCounter(&now);
+        t = std::min(1.f, (float)(now.QuadPart - start.QuadPart) / freq.QuadPart / SLIDE_SECONDS);
+        float rest = 1 - t;
+        MoveBy(SLIDE_DIPS * rest * rest * rest);
+        DwmFlush();
+    }
+}
+
 static void OpenPanel() {
     if (g_ui) { SetForegroundWindow(g_ui); return; }
     POINT cursor;
@@ -756,11 +726,8 @@ static void OpenPanel() {
 
     BOOL dark = TRUE;
     DwmSetWindowAttribute(g_ui, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
-    int corner = DWMWCP_ROUND, backdrop = DWMSBT_TRANSIENTWINDOW;
+    int corner = DWMWCP_ROUND;
     DwmSetWindowAttribute(g_ui, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
-    DwmSetWindowAttribute(g_ui, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
-    MARGINS sheet = {-1, -1, -1, -1};
-    DwmExtendFrameIntoClientArea(g_ui, &sheet);
 
     D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &g_d2d);
     DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&g_dwrite);
@@ -782,7 +749,6 @@ static void OpenPanel() {
     g_open = 1;
     g_scroll = g_view = 0;
     g_settings = false;
-    g_live = RegNumber(L"Live", 1) != 0;
     g_blur = std::clamp(RegNumber(L"Blur", 60), 0, 100);
     g_tint = std::clamp(RegNumber(L"Tint", 45), 0, 100);
     g_mx = g_my = -1000;
@@ -791,24 +757,22 @@ static void OpenPanel() {
     RefreshAudio();
     g_lastTick = g_lastRefresh = GetTickCount64();
     Fit();
-    // Antes de mostrar la ventana, para no capturarse a sí misma. Se guarda aunque el modo sea
-    // "en vivo" para poder cambiar de modo con el panel abierto.
+    // Antes de mostrar la ventana, para no capturarse a sí misma.
     int maxPx = (int)(mi.rcWork.bottom - mi.rcWork.top) - 2 * margin;
     CaptureBehind(g_anchor.x - g_pxW, g_anchor.y - maxPx, g_pxW, maxPx);
     BuildBackground();
-    // Oculta por DWM hasta tener el primer fotograma pintado y colocado abajo: sin fondo en blanco.
+    for (auto& app : g_apps) VisualOf(app.key).fade = 1;  // lo que ya suena sale dibujado desde el principio
+    // Oculta por DWM hasta tener el primer fotograma pintado: así no asoma un fondo en blanco.
     BOOL on = TRUE, off = FALSE;
     DwmSetWindowAttribute(g_ui, DWMWA_TRANSITIONS_FORCEDISABLED, &on, sizeof(on));
     DwmSetWindowAttribute(g_ui, DWMWA_CLOAK, &on, sizeof(on));
-    QueryPerformanceCounter(&g_openedAt);
-    SetWindowPos(g_ui, nullptr, g_anchor.x - g_pxW, g_anchor.y - g_pxH + (int)lroundf(SLIDE_DIPS * g_dpi / 96),
-                 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(g_ui, SW_SHOW);
     SetForegroundWindow(g_ui);
     Wake();
+    MoveBy(SLIDE_DIPS);
     DwmFlush();
-    QueryPerformanceCounter(&g_openedAt);
     DwmSetWindowAttribute(g_ui, DWMWA_CLOAK, &off, sizeof(off));
+    SlideIn();
 }
 
 // ------------------------------------------------------------------ bandeja
