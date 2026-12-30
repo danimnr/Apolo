@@ -1,0 +1,84 @@
+<p align="center">
+  <img src="assets/logo.svg" width="112" alt="Logo de Apolo: una lira">
+</p>
+
+<h1 align="center">Apolo</h1>
+
+<p align="center">
+  <b>El mezclador de volumen que le falta a la bandeja de Windows 11.</b><br>
+  Una barra por programa, a un clic. Nativo, diminuto y sin dependencias.
+</p>
+
+<p align="center">
+  <img alt="Windows 11" src="https://img.shields.io/badge/Windows-11-0078D4">
+  <img alt="C++17" src="https://img.shields.io/badge/C%2B%2B-17-00599C">
+  <a href="https://github.com/danimnr/Apolo/releases/latest"><img alt="Descargar" src="https://img.shields.io/github/v/release/danimnr/Apolo?label=descargar"></a>
+</p>
+
+<p align="center">
+  <img src="docs/panel.png" width="400" alt="Panel con el volumen de cada programa">
+  &nbsp;
+  <img src="docs/ajustes.png" width="400" alt="Panel de ajustes del fondo">
+</p>
+
+## Para qué sirve
+
+Estás con un vídeo en el navegador y un juego a la vez, y uno tapa al otro. Abres Apolo, bajas el que sobra
+y sigues a lo tuyo.
+
+## Instalar
+
+1. Descarga `Apolo.exe` de la [última versión](https://github.com/danimnr/Apolo/releases/latest).
+2. Ejecútalo. Aparece la lira junto al wifi y el volumen. No hay instalador.
+3. Opcional: clic derecho en la lira → **Iniciar con Windows**.
+
+El ejecutable no está firmado, así que SmartScreen puede avisar la primera vez. Si prefieres, compílalo tú.
+
+## Uso
+
+| Acción | Cómo |
+|---|---|
+| Abrir o cerrar | Clic en la lira o `Ctrl+Alt+V` |
+| Cambiar un volumen | Arrastra su barra o usa la rueda encima |
+| Silenciar | Clic en el icono del programa (o en el altavoz) |
+| Ajustes del fondo | Engranaje |
+| Salir | Clic derecho en la lira |
+
+## Ligero de verdad
+
+| Estado | Memoria privada en RAM | CPU |
+|---|---|---|
+| En reposo | ~0,2 MB | 0 |
+| Panel abierto | ~10–12 MB | casi 0 |
+
+Medidas aproximadas en el equipo de desarrollo. Al cerrar el panel se destruyen la interfaz y los objetos de
+audio; solo queda el icono. El dibujo es por software, sin cargar el controlador de la GPU.
+
+## Diseño
+
+- Fondo desenfocado, fundidos, iconos que crecen al pasar el ratón y un engranaje que viaja hasta el título.
+- El icono de bandeja es monocromo y cambia con el tema claro u oscuro.
+- **Desenfoque en vivo** (por defecto): el acrílico de Windows; su intensidad no se puede cambiar.
+- **Intensidad ajustable**: desenfoque propio sobre una foto del fondo tomada al abrir; la foto no se mueve.
+
+## Privacidad y seguridad
+
+Sin permisos de administrador, sin red, sin telemetría, sin controladores y sin inyección en otros procesos.
+La foto del fondo solo existe en memoria mientras el panel está abierto.
+
+Solo escribe en `HKCU`: `Software\Apolo` (ajustes), la clave `Run` (si activas el inicio con Windows) y, una vez,
+`Control Panel\NotifyIconSettings` para mostrar su icono junto al reloj.
+
+## Compilar
+
+Con Visual Studio y las herramientas de C++:
+
+```bat
+build.bat
+```
+
+| Archivo | Contenido |
+|---|---|
+| `apolo.cpp` | Todo el programa: audio (WASAPI), dibujo (Direct2D) y bandeja |
+| `apolo.rc` | Iconos e información de versión |
+| `assets/make_icons.py` | Genera el logo y los iconos (requiere Pillow) |
