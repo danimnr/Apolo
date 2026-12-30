@@ -98,6 +98,13 @@ def svg():
         frame += "M{:g} {:g}".format(*arm[0][0]) + "".join(cubic(seg[1:]) for seg in arm)
     frame += segment(*YOKE) + segment(*BRIDGE)
     chords = "".join(segment(*s) for s in strings(128))
+    # Glifo de bandeja para Linux: el panel suele ser oscuro y GNOME recolorea los "symbolic".
+    (HERE / "apolo-symbolic.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" '
+        'stroke="#dedede" stroke-linecap="round">\n'
+        f'  <path d="{frame}" stroke-width="1"/>\n'
+        f'  <path d="{"".join(segment(*s) for s in strings(16))}" stroke-width=".8"/>\n'
+        '</svg>\n', encoding="utf-8")
     (HERE / "logo.svg").write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="128" height="128">\n'
         '  <linearGradient id="g" x2="0" y2="1"><stop stop-color="#60cdff"/>'

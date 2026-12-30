@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Apolo
+Comment=Mezclador de volumen por aplicación
+Exec=apolo
+Icon=apolo
+Categories=AudioVideo;Audio;Mixer;
