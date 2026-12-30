@@ -53,10 +53,11 @@ jobs:
               fonts-dejavu-core procps
           elif command -v dnf >/dev/null; then
             dnf install -y pipewire pipewire-pulseaudio wireplumber pulseaudio-utils python3 xorg-x11-server-Xvfb \
-              xorg-x11-xauth xsetroot xdotool ImageMagick openbox tint2 dbus-daemon dbus-x11 adwaita-icon-theme \
+              xorg-x11-xauth xsetroot xdotool ImageMagick openbox dbus-daemon dbus-x11 adwaita-icon-theme \
               dejavu-sans-fonts procps-ng gawk which tar gzip
           else
             zypper --non-interactive refresh
+            zypper --non-interactive install --force-resolution diffutils
             zypper --non-interactive install pulseaudio pulseaudio-utils python3 xvfb-run xauth xsetroot xdotool \
               ImageMagick openbox dbus-1-daemon adwaita-icon-theme dejavu-fonts procps gawk which tar gzip
           fi
@@ -65,16 +66,19 @@ jobs:
         with:
           name: apolo-linux-x86_64
           path: portable
+      - name: Dependencias (install.sh)
+        run: bash linux/install.sh --deps
+      # Los servidores de audio no arrancan como root: se prueba con un usuario normal.
       - name: Compilar desde fuentes y probar
         run: |
-          bash linux/install.sh --deps
-          OUT=/tmp/smoke-src AUDIO=${{ matrix.audio }} dbus-run-session -- \
-            xvfb-run -a -s "-screen 0 1280x800x24" bash linux/smoke.sh
+          useradd -m tester
+          cp -r . /tmp/work && chmod +x portable/apolo && cp portable/apolo /tmp/portable && chown -R tester /tmp/work /tmp/portable
+          su tester -c 'cd /tmp/work && OUT=/tmp/smoke-src AUDIO=${{ matrix.audio }} dbus-run-session -- \
+            xvfb-run -a -s "-screen 0 1280x800x24" bash linux/smoke.sh'
       - name: Probar el binario precompilado
         run: |
-          chmod +x portable/apolo
-          BIN="$PWD/portable/apolo" OUT=/tmp/smoke-bin AUDIO=${{ matrix.audio }} dbus-run-session -- \
-            xvfb-run -a -s "-screen 0 1280x800x24" bash linux/smoke.sh
+          su tester -c 'cd /tmp/work && BIN=/tmp/portable OUT=/tmp/smoke-bin AUDIO=${{ matrix.audio }} dbus-run-session -- \
+            xvfb-run -a -s "-screen 0 1280x800x24" bash linux/smoke.sh'
       - name: Paquete de Arch
         if: matrix.name == 'cachyos'
         run: |

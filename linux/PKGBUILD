@@ -5,8 +5,8 @@ pkgrel=1
 pkgdesc="Mezclador de volumen por aplicación en la bandeja"
 arch=(x86_64 aarch64)
 url="https://github.com/danimnr/Apolo"
-license=(custom)
-depends=(gtk3 libayatana-appindicator libpulse libx11)
+license=(MIT)
+depends=(gtk3 libayatana-appindicator libpulse libx11 librsvg gsettings-desktop-schemas)
 makedepends=(gcc make pkgconf)
 options=(!debug)
 
