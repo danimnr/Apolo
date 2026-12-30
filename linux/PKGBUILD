@@ -1,0 +1,19 @@
+# Paquete para Arch y derivadas (CachyOS...). Ejecutar `makepkg -si` dentro del repositorio clonado.
+pkgname=apolo-mixer
+pkgver=1.1.0
+pkgrel=1
+pkgdesc="Mezclador de volumen por aplicación en la bandeja"
+arch=(x86_64 aarch64)
+url="https://github.com/danimnr/Apolo"
+license=(custom)
+depends=(gtk3 libayatana-appindicator libpulse libx11)
+makedepends=(gcc make pkgconf)
+options=(!debug)
+
+build() {
+  make -C "$startdir" clean apolo
+}
+
+package() {
+  make -C "$startdir" install DESTDIR="$pkgdir" PREFIX=/usr
+}

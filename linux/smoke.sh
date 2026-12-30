@@ -8,16 +8,33 @@ mkdir -p "$out"
 export XDG_CONFIG_HOME="$out/config" XDG_RUNTIME_DIR="$out/run"
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 unset WAYLAND_DISPLAY
-make -s install PREFIX="$HOME/.local"
+if [ -n "${BIN:-}" ]; then
+  install -Dm755 "$BIN" "$HOME/.local/bin/apolo"  # binario ya compilado
+  install -Dm644 ../assets/apolo-symbolic.svg "$HOME/.local/share/icons/hicolor/symbolic/apps/apolo-symbolic.svg"
+else
+  make -s clean
+  make -s install PREFIX="$HOME/.local"
+fi
 export PATH="$HOME/.local/bin:$PATH"
 
-pulseaudio -n --daemonize=yes --exit-idle-time=-1 \
-  --load="module-null-sink sink_name=virtual" --load=module-native-protocol-unix
+if [ "${AUDIO:-pulseaudio}" = pipewire ]; then
+  pipewire >"$out/pipewire.log" 2>&1 &
+  sleep 1
+  wireplumber >"$out/wireplumber.log" 2>&1 &
+  pipewire-pulse >"$out/pipewire-pulse.log" 2>&1 &
+  for _ in $(seq 50); do pactl info >/dev/null 2>&1 && break; sleep 0.2; done
+  pactl load-module module-null-sink sink_name=virtual >/dev/null
+else
+  pulseaudio -n --daemonize=yes --exit-idle-time=-1 \
+    --load="module-null-sink sink_name=virtual" --load=module-native-protocol-unix
+fi
+for _ in $(seq 50); do pactl list short sinks 2>/dev/null | grep -q virtual && break; sleep 0.2; done
 pactl set-default-sink virtual
+pactl info | grep -E '^(Server Name|Default Sink)' || true
 
 openbox >/dev/null 2>&1 &
 xsetroot -solid '#2a5db0'
-tint2 >/dev/null 2>&1 &
+command -v tint2 >/dev/null && tint2 >/dev/null 2>&1 &
 sleep 1
 
 python3 - "$out/tone.wav" <<'PY'

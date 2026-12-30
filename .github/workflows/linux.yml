@@ -9,24 +9,83 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  # Binario precompilado: se construye en la distro más antigua admitida para que sirva en las nuevas.
+  binario:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - name: Dependencias
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y g++ make pkg-config libgtk-3-dev libayatana-appindicator3-dev libpulse-dev libx11-dev \
-            pulseaudio pulseaudio-utils xvfb xauth xdotool x11-xserver-utils imagemagick openbox tint2 dbus-x11 \
-            adwaita-icon-theme-full librsvg2-common
       - name: Compilar
-        run: make -C linux
-      - name: Probar
-        run: OUT="$RUNNER_TEMP/smoke" dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" bash linux/smoke.sh
+        run: |
+          bash linux/install.sh --deps
+          make -C linux EXTRA_LDFLAGS="-static-libstdc++ -static-libgcc"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apolo-linux-x86_64
+          path: linux/apolo
+
+  distros:
+    needs: binario
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: ubuntu-24.04, image: 'ubuntu:24.04', audio: pulseaudio }
+          - { name: debian-12, image: 'debian:12', audio: pulseaudio }
+          - { name: cachyos, image: 'cachyos/cachyos:latest', audio: pipewire }
+          - { name: arch, image: 'archlinux:latest', audio: pulseaudio }
+          - { name: fedora, image: 'fedora:latest', audio: pipewire }
+          - { name: opensuse, image: 'opensuse/tumbleweed', audio: pulseaudio }
+    name: ${{ matrix.name }} (${{ matrix.audio }})
+    container: ${{ matrix.image }}
+    steps:
+      - name: Herramientas de prueba
+        run: |
+          if command -v pacman >/dev/null; then
+            pacman -Syu --noconfirm
+            audio="pulseaudio"; [ "${{ matrix.audio }}" = pipewire ] && audio="pipewire pipewire-pulse wireplumber"
+            pacman -S --needed --noconfirm $audio libpulse python xorg-server-xvfb xorg-xauth xorg-xsetroot xdotool \
+              imagemagick openbox tint2 dbus adwaita-icon-theme ttf-dejavu gawk procps-ng which tar gzip
+          elif command -v apt-get >/dev/null; then
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y pulseaudio pulseaudio-utils python3 xvfb xauth \
+              x11-xserver-utils xdotool imagemagick openbox tint2 dbus-x11 adwaita-icon-theme-full librsvg2-common \
+              fonts-dejavu-core procps
+          elif command -v dnf >/dev/null; then
+            dnf install -y pipewire pipewire-pulseaudio wireplumber pulseaudio-utils python3 xorg-x11-server-Xvfb \
+              xorg-x11-xauth xsetroot xdotool ImageMagick openbox tint2 dbus-daemon dbus-x11 adwaita-icon-theme \
+              dejavu-sans-fonts procps-ng gawk which tar gzip
+          else
+            zypper --non-interactive refresh
+            zypper --non-interactive install pulseaudio pulseaudio-utils python3 xvfb-run xauth xsetroot xdotool \
+              ImageMagick openbox dbus-1-daemon adwaita-icon-theme dejavu-fonts procps gawk which tar gzip
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: apolo-linux-x86_64
+          path: portable
+      - name: Compilar desde fuentes y probar
+        run: |
+          bash linux/install.sh --deps
+          OUT=/tmp/smoke-src AUDIO=${{ matrix.audio }} dbus-run-session -- \
+            xvfb-run -a -s "-screen 0 1280x800x24" bash linux/smoke.sh
+      - name: Probar el binario precompilado
+        run: |
+          chmod +x portable/apolo
+          BIN="$PWD/portable/apolo" OUT=/tmp/smoke-bin AUDIO=${{ matrix.audio }} dbus-run-session -- \
+            xvfb-run -a -s "-screen 0 1280x800x24" bash linux/smoke.sh
+      - name: Paquete de Arch
+        if: matrix.name == 'cachyos'
+        run: |
+          pacman -S --needed --noconfirm base-devel
+          useradd -m builder
+          cp -r . /tmp/pkg && chown -R builder /tmp/pkg
+          su builder -c 'cd /tmp/pkg/linux && makepkg --nodeps'
+          pacman -U --noconfirm /tmp/pkg/linux/apolo-mixer-*.pkg.tar.*
+          test -x /usr/bin/apolo
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: apolo-linux
-          path: |
-            linux/apolo
-            ${{ runner.temp }}/smoke/*.png
+          name: capturas-${{ matrix.name }}
+          path: /tmp/smoke-*/*.png
