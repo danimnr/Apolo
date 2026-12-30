@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.svg" width="112" alt="Logo de Apolo: una lira">
+  <img src="assets/logo.svg" width="112" alt="Logo de Apolo">
 </p>
 
 <h1 align="center">Apolo</h1>
@@ -29,8 +29,8 @@ y sigues a lo tuyo.
 ## Instalar
 
 1. Descarga `Apolo.exe` de la [última versión](https://github.com/danimnr/Apolo/releases/latest).
-2. Ejecútalo. Aparece la lira junto al wifi y el volumen. No hay instalador.
-3. Opcional: clic derecho en la lira → **Iniciar con Windows**.
+2. Ejecútalo. Aparece el icono de Apolo junto al wifi y el volumen. No hay instalador.
+3. Opcional: clic derecho en el icono → **Iniciar con Windows**.
 
 El ejecutable no está firmado, así que SmartScreen puede avisar la primera vez. Si prefieres, compílalo tú.
 
@@ -38,11 +38,11 @@ El ejecutable no está firmado, así que SmartScreen puede avisar la primera vez
 
 | Acción | Cómo |
 |---|---|
-| Abrir o cerrar | Clic en la lira o `Ctrl+Alt+V` |
+| Abrir o cerrar | Clic en el icono o `Ctrl+Alt+V` |
 | Cambiar un volumen | Arrastra su barra o usa la rueda encima |
 | Silenciar | Clic en el icono del programa (o en el altavoz) |
 | Ajustes del fondo | Engranaje |
-| Salir | Clic derecho en la lira |
+| Salir | Clic derecho en el icono |
 
 ## Ligero de verdad
 
