@@ -83,3 +83,7 @@ build.bat
 | `apolo.cpp` | Todo el programa: audio (WASAPI), dibujo (Direct2D) y bandeja |
 | `apolo.rc` | Iconos e información de versión |
 | `assets/make_icons.py` | Genera el logo y los iconos (requiere Pillow) |
+
+## Licencia
+
+[MIT](LICENSE).
