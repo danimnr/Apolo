@@ -238,6 +238,25 @@ static float g_dpi = 96, g_height = 300, g_scroll, g_open;
 static POINT g_anchor;  // esquina inferior derecha del panel, en px
 static float g_mx = -1000, g_my = -1000;
 static ULONGLONG g_lastTick, g_lastRefresh;
+static LARGE_INTEGER g_openedAt;
+
+// Animación de entrada: el panel sube, las filas entran en cascada y una capa oscura se disuelve,
+// que además tapa el instante en que el acrílico de DWM aparece más claro (se veía como un destello).
+constexpr float SLIDE_TIME = 0.30f, REVEAL_TIME = 0.45f, SLIDE_DIPS = 44;
+
+static float Age() {
+    LARGE_INTEGER now, freq;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    return (float)(now.QuadPart - g_openedAt.QuadPart) / freq.QuadPart;
+}
+
+static float EaseOut(float t) {
+    float r = 1 - std::clamp(t, 0.f, 1.f);
+    return 1 - r * r * r;
+}
+
+static float SlideOffset() { return (1 - EaseOut(Age() / SLIDE_TIME)) * SLIDE_DIPS; }
 static UINT g_interval;
 
 enum Drag { DRAG_NONE, DRAG_MASTER, DRAG_APP, DRAG_BLUR, DRAG_TINT };
@@ -380,9 +399,13 @@ static void Paint() {
     g_rt->Clear(D2D1::ColorF(0, 0.f));  // transparente: el desenfoque acrílico lo pone DWM
     if (g_back) {  // la captura cubre la altura máxima; el panel ocupa su parte inferior
         float h = g_shotH * 96 / g_dpi;
-        g_rt->DrawBitmap(g_back, {0, g_height - h, W, g_height}, g_open);
+        float y = g_height - h - SlideOffset();  // la foto se queda quieta aunque el panel se mueva
+        g_rt->DrawBitmap(g_back, {0, y, W, y + h}, 1);
     }
-    g_rt->FillRectangle({0, 0, W, g_height}, Color(0x101014, std::min(0.95f, g_tint / 100.f)));
+    float tint = std::min(0.95f, g_tint / 100.f);
+    float reveal = std::clamp(Age() / REVEAL_TIME, 0.f, 1.f);
+    float cover = 1 - reveal * reveal * (3 - 2 * reveal);
+    g_rt->FillRectangle({0, 0, W, g_height}, Color(0x1A1A1F, tint + (1 - tint) * cover));
 
     float open = g_open;
     if (g_view < 0.999f) { g_open = open * (1 - g_view); PaintMixer(); }
@@ -391,6 +414,13 @@ static void Paint() {
     float e = g_view * g_view * (3 - 2 * g_view);
     Text(L"\uE713", g_fTextC, Square(GEAR_X + (GEAR_HOME - GEAR_X) * e, GEAR_Y, 24), 0xFFFFFF, 0.8f);
     if (g_rt->EndDraw() == D2DERR_RECREATE_TARGET) InvalidateRect(g_ui, nullptr, FALSE);
+}
+
+// Entrada escalonada de la fila n: aparece subiendo unos píxeles.
+static float EnterRow(int n) {
+    float e = EaseOut((Age() - 0.04f - n * 0.035f) / 0.24f);
+    g_rt->SetTransform(D2D1::Matrix3x2F::Translation(0, (1 - e) * 14));
+    return e;
 }
 
 static void PaintSettings() {
@@ -433,9 +463,12 @@ static void PaintMixer() {
         swprintf_s(pct, L"%d", (int)lroundf(level * 100));
         Text(pct, g_fSmallR, {SL_X1 + 6, top + 30, SL_X1 + 36, top + 48}, 0xFFFFFF, 0.65f);
     };
+    float base = g_open;
+    g_open = base * EnterRow(0);
     row(LIST_TOP, masterMute ? L"Volumen general (silenciado)" : L"Volumen general", master, 0, g_drag == DRAG_MASTER);
     D2D1_RECT_F spk = Square(PAD + 18, LIST_TOP + ROW / 2, 24);
     Text(masterMute ? L"\uE74F" : L"\uE767", g_fTextC, spk, 0xFFFFFF);
+    g_open = base;
 
     g_rt->PushAxisAlignedClip({0, LIST_TOP + ROW, W, g_height - 6}, D2D1_ANTIALIAS_MODE_ALIASED);
     for (int i = 0; i < (int)g_apps.size(); i++) {
@@ -444,13 +477,14 @@ static void PaintMixer() {
         if (top > g_height || top + ROW < LIST_TOP + ROW) continue;
         Visual& v = VisualOf(app.key);
         float save = g_open;
-        g_open *= v.fade;
+        g_open *= v.fade * EnterRow(i + 1);
         if (g_my >= top && g_my < top + ROW && g_my >= LIST_TOP + ROW)
             RoundRect({PAD - 6, top + 2, W - PAD + 6, top + ROW - 2}, 8, 0xFFFFFF, 0.06f);
         row(top, app.name.c_str(), app.level, app.muted ? 0 : app.peak, g_drag == DRAG_APP && g_dragKey == app.key);
         DrawIcon(app.key, Square(PAD + 18, top + ROW / 2, ICON * v.zoom), 1);
         g_open = save;
     }
+    g_rt->SetTransform(D2D1::Matrix3x2F::Identity());
     g_rt->PopAxisAlignedClip();
     if (g_apps.empty())
         Text(L"Ninguna aplicación está usando el audio", g_fSmallC, {PAD, LIST_TOP + ROW + 8, W - PAD, LIST_TOP + ROW + 28}, 0xFFFFFF, 0.6f);
@@ -514,7 +548,12 @@ static void Tick() {
         Fit();
         dirty = true;
     }
-    anim |= Approach(g_open, 1, dt, 16);
+    if (Age() < 0.7f) {
+        anim = true;
+        SetWindowPos(g_ui, nullptr, g_anchor.x - g_pxW,
+                     g_anchor.y - g_pxH + (int)lroundf(SlideOffset() * g_dpi / 96), 0, 0,
+                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     anim |= Approach(g_view, g_settings ? 1.f : 0.f, dt, 14);
     for (int i = 0; i < (int)g_apps.size(); i++) {
         App& app = g_apps[i];
@@ -740,7 +779,8 @@ static void OpenPanel() {
     g_fSmallC = Format(11, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER);
     g_mem = CreateCompatibleDC(nullptr);
 
-    g_open = g_scroll = g_view = 0;
+    g_open = 1;
+    g_scroll = g_view = 0;
     g_settings = false;
     g_live = RegNumber(L"Live", 1) != 0;
     g_blur = std::clamp(RegNumber(L"Blur", 60), 0, 100);
@@ -756,9 +796,19 @@ static void OpenPanel() {
     int maxPx = (int)(mi.rcWork.bottom - mi.rcWork.top) - 2 * margin;
     CaptureBehind(g_anchor.x - g_pxW, g_anchor.y - maxPx, g_pxW, maxPx);
     BuildBackground();
+    // Oculta por DWM hasta tener el primer fotograma pintado y colocado abajo: sin fondo en blanco.
+    BOOL on = TRUE, off = FALSE;
+    DwmSetWindowAttribute(g_ui, DWMWA_TRANSITIONS_FORCEDISABLED, &on, sizeof(on));
+    DwmSetWindowAttribute(g_ui, DWMWA_CLOAK, &on, sizeof(on));
+    QueryPerformanceCounter(&g_openedAt);
+    SetWindowPos(g_ui, nullptr, g_anchor.x - g_pxW, g_anchor.y - g_pxH + (int)lroundf(SLIDE_DIPS * g_dpi / 96),
+                 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(g_ui, SW_SHOW);
     SetForegroundWindow(g_ui);
     Wake();
+    DwmFlush();
+    QueryPerformanceCounter(&g_openedAt);
+    DwmSetWindowAttribute(g_ui, DWMWA_CLOAK, &off, sizeof(off));
 }
 
 // ------------------------------------------------------------------ bandeja

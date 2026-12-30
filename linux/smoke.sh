@@ -64,7 +64,7 @@ open_panel() {
   apolo
   for _ in $(seq 40); do [ -n "$(window)" ] && break; sleep 0.1; done
   [ -n "$(window)" ] || { echo "FALLO: el panel no se abre"; exit 1; }
-  sleep 1
+  sleep 1.5  # termina la animación de entrada
   eval "$(xdotool getwindowgeometry --shell "$(window)")"
 }
 click() { xdotool mousemove $((X + $1)) $((Y + $2)) mousedown 1 sleep 0.15 mouseup 1; sleep 0.6; }

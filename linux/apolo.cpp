@@ -62,6 +62,26 @@ static guint g_timer;
 static GdkPixbuf* g_shot;            // captura de lo que hay detrás (solo X11)
 static cairo_surface_t* g_back;      // la misma, desenfocada
 static int g_winY, g_shotY;
+static gint64 g_openedAt;
+
+// Animación de entrada, igual que en Windows: sube, las filas entran en cascada y una capa oscura se disuelve.
+constexpr double SLIDE_TIME = 0.30, REVEAL_TIME = 0.45, SLIDE_PX = 44;
+
+static double Age() { return (g_get_monotonic_time() - g_openedAt) / 1e6; }
+
+static double EaseOut(double t) {
+    double r = 1 - std::clamp(t, 0.0, 1.0);
+    return 1 - r * r * r;
+}
+
+static double SlideOffset() { return (1 - EaseOut(Age() / SLIDE_TIME)) * SLIDE_PX; }
+
+// Devuelve la opacidad de la fila n y el desplazamiento con el que entra.
+static double EnterRow(cairo_t* cr, int n) {
+    double e = EaseOut((Age() - 0.04 - n * 0.035) / 0.24);
+    cairo_translate(cr, 0, (1 - e) * 14);
+    return e;
+}
 
 static void Refresh();
 static void Redraw() { if (g_area) gtk_widget_queue_draw(g_area); }
@@ -442,8 +462,13 @@ static void Row(cairo_t* cr, double top, const char* name, double level, double 
 static void PaintMixer(cairo_t* cr) {
     Text(cr, "Apolo", PAD, 13, 160, 16, 0xFFFFFF, 1, LEFT, PANGO_WEIGHT_SEMIBOLD);
     Text(cr, "Esc", W / 2, 17, GEAR_X - 20 - W / 2, 11, 0xFFFFFF, 0.45, RIGHT);
+    double base = g_open;
+    cairo_save(cr);
+    g_open = base * EnterRow(cr, 0);
     Row(cr, LIST_TOP, g_masterMute ? "Volumen general (silenciado)" : "Volumen general", g_master, 0, g_drag == DRAG_MASTER);
     Speaker(cr, PAD + 18, LIST_TOP + ROW / 2, g_masterMute);
+    cairo_restore(cr);
+    g_open = base;
 
     cairo_save(cr);
     cairo_rectangle(cr, 0, LIST_TOP + ROW, W, g_height - 6 - LIST_TOP - ROW);
@@ -454,7 +479,8 @@ static void PaintMixer(cairo_t* cr) {
         double top = RowTop(i);
         if (top > g_height || top + ROW < LIST_TOP + ROW) continue;
         Visual& v = VisualOf(app.key);
-        g_open = open * v.fade;
+        cairo_save(cr);
+        g_open = open * v.fade * EnterRow(cr, i + 1);
         if (g_my >= top && g_my < top + ROW && g_my >= LIST_TOP + ROW) {
             Color(cr, 0xFFFFFF, 0.06);
             RoundRect(cr, PAD - 6, top + 2, W - 2 * PAD + 12, ROW - 4, 8);
@@ -473,6 +499,7 @@ static void PaintMixer(cairo_t* cr) {
         }
         if (v.mute > 0.01)
             Line(cr, cx - side / 2 + 2, cy + side / 2 - 2, cx + side / 2 - 2, cy - side / 2 + 2, 2.5, 0xFF6B6B, v.mute);
+        cairo_restore(cr);
         g_open = open;
     }
     cairo_restore(cr);
@@ -509,11 +536,13 @@ static gboolean OnDraw(GtkWidget*, cairo_t* cr, gpointer) {
         cairo_clip(cr);
     }
     if (g_back) {
-        cairo_set_source_surface(cr, g_back, 0, g_shotY - g_winY);
-        cairo_paint_with_alpha(cr, g_open);
+        cairo_set_source_surface(cr, g_back, 0, g_shotY - g_winY - SlideOffset());  // la foto no se mueve
+        cairo_paint(cr);
     }
     double tint = g_tint / 100.0;
     if (!composited && !g_back) tint = 1;
+    double reveal = std::clamp(Age() / REVEAL_TIME, 0.0, 1.0);
+    tint += (1 - tint) * (1 - reveal * reveal * (3 - 2 * reveal));
     cairo_set_source_rgba(cr, 0x1C / 255.0, 0x1C / 255.0, 0x22 / 255.0, tint);
     cairo_paint(cr);
 
@@ -537,15 +566,17 @@ static GdkRectangle WorkArea(int* pointerY) {
     return r;
 }
 
+static int g_anchorRight;
+
 // El panel se pega arriba o abajo según dónde esté la bandeja (donde acaba de hacerse clic).
 static void Fit() {
     int py;
     GdkRectangle area = WorkArea(&py);
     static bool top;
-    static int anchorRight, anchorEdge;
+    static int anchorEdge;
     if (!gtk_widget_get_visible(g_win)) {
         top = py < area.y + area.height / 2;
-        anchorRight = area.x + area.width - 12;
+        g_anchorRight = area.x + area.width - 12;
         anchorEdge = top ? area.y + 12 : area.y + area.height - 12;
     }
     double content = LIST_TOP + ROW * (std::max<size_t>(g_apps.size(), 1) + 1) + 10;
@@ -555,7 +586,7 @@ static void Fit() {
     if (height != g_height || !gtk_widget_get_visible(g_win)) {
         g_height = height;
         gtk_window_resize(GTK_WINDOW(g_win), (int)W, (int)height);
-        gtk_window_move(GTK_WINDOW(g_win), anchorRight - (int)W, g_winY);
+        gtk_window_move(GTK_WINDOW(g_win), g_anchorRight - (int)W, g_winY + (int)lround(SlideOffset()));
     }
 }
 
@@ -584,7 +615,10 @@ static gboolean Tick(gpointer) {
     double dt = std::min(0.05, (now - g_lastTick) / 1e6);
     g_lastTick = now;
     bool anim = false, dirty = false;
-    anim |= Approach(g_open, 1, dt, 16);
+    if (Age() < 0.7) {
+        anim = true;
+        gtk_window_move(GTK_WINDOW(g_win), g_anchorRight - (int)W, g_winY + (int)lround(SlideOffset()));
+    }
     anim |= Approach(g_view, g_settings ? 1 : 0, dt, 14);
     for (int i = 0; i < (int)g_apps.size(); i++) {
         App& app = g_apps[i];
@@ -715,7 +749,9 @@ static gboolean OnScroll(GtkWidget*, GdkEventScroll* e, gpointer) {
 static void OpenPanel() {
     if (g_win) { gtk_window_present(GTK_WINDOW(g_win)); return; }
     LoadSettings();
-    g_open = g_view = g_scroll = 0;
+    g_open = 1;
+    g_view = g_scroll = 0;
+    g_openedAt = g_get_monotonic_time();
     g_settings = false;
     g_mx = g_my = -1000;
     g_win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
@@ -767,6 +803,7 @@ static void OpenPanel() {
                                             area.y, (int)W, area.height);
         BuildBackground();
     }
+    g_openedAt = g_get_monotonic_time();
     gtk_widget_show_all(g_win);
     gtk_window_present(w);
     g_lastTick = g_get_monotonic_time();
