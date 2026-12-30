@@ -32,7 +32,7 @@ struct App {
     bool muted = false;
 };
 
-struct Visual {  // estado que sobrevive a los refrescos
+struct Fx {  // estado que sobrevive a los refrescos
     std::string key;
     cairo_surface_t* icon = nullptr;
     double zoom = 1, fade = 0, mute = 0;
@@ -46,7 +46,7 @@ static std::vector<App> g_apps, g_pending;
 static std::vector<App> g_system;  // sonidos del sistema (0 o 1): van en ajustes, no en la lista
 static const char* kMasterKey = "*master";
 static std::vector<std::unique_ptr<Meter>> g_meters;
-static std::vector<Visual> g_visuals;
+static std::vector<Fx> g_fx;
 static std::string g_sink;
 static uint32_t g_monitor = PA_INVALID_INDEX;
 static pa_cvolume g_sinkVolume;
@@ -120,7 +120,7 @@ static void FreeMeter(Meter& m) {
     pa_stream_unref(m.stream);
 }
 
-static Visual& VisualOf(const std::string& key);
+static Fx& FxOf(const std::string& key);
 
 static void OnInput(pa_context*, const pa_sink_input_info* in, int eol, void*) {
     if (eol) {
@@ -136,7 +136,7 @@ static void OnInput(pa_context*, const pa_sink_input_info* in, int eol, void*) {
             return c ? c < 0 : a.key < b.key;
         });
         if (g_apps.empty())  // primera lista: sale dibujada, sin fundido
-            for (auto& a : g_pending) VisualOf(a.key).fade = 1;
+            for (auto& a : g_pending) FxOf(a.key).fade = 1;
         g_system.clear();
         if (!g_pending.empty() && g_pending.back().key == "*system") {  // el orden lo deja al final
             g_system.push_back(std::move(g_pending.back()));
@@ -346,12 +346,12 @@ static void BuildBackground() {
 }
 
 // ------------------------------------------------------------------ dibujo
-static Visual& VisualOf(const std::string& key) {
-    for (auto& v : g_visuals) if (v.key == key) return v;
-    Visual v;
+static Fx& FxOf(const std::string& key) {
+    for (auto& v : g_fx) if (v.key == key) return v;
+    Fx v;
     v.key = key;
-    g_visuals.push_back(v);
-    return g_visuals.back();
+    g_fx.push_back(v);
+    return g_fx.back();
 }
 
 static cairo_surface_t* Surface(GdkPixbuf* pix) {
@@ -389,7 +389,7 @@ static cairo_surface_t* LoadIcon(const std::string& key) {
 }
 
 static void DrawIcon(cairo_t* cr, const std::string& key, double cx, double cy, double side) {
-    Visual& v = VisualOf(key);
+    Fx& v = FxOf(key);
     if (!v.icon) v.icon = LoadIcon(key);
     if (v.icon) {
         cairo_save(cr);
@@ -461,7 +461,7 @@ static void Slider(cairo_t* cr, double x0, double x1, double y, double value, do
 }
 
 static void MuteSlash(cairo_t* cr, const std::string& key, double cx, double cy, double side) {
-    double mute = VisualOf(key).mute;
+    double mute = FxOf(key).mute;
     if (mute > 0.01)
         Line(cr, cx - side / 2 + 2, cy + side / 2 - 2, cx + side / 2 - 2, cy - side / 2 + 2, 2.5, 0xFF6B6B, mute);
 }
@@ -495,7 +495,7 @@ static void PaintMixer(cairo_t* cr) {
     Text(cr, "Apolo", PAD, 13, 160, 16, 0xFFFFFF, 1, LEFT, PANGO_WEIGHT_SEMIBOLD);
     Text(cr, "Esc", W / 2, 17, GEAR_X - 20 - W / 2, 11, 0xFFFFFF, 0.45, RIGHT);
     Row(cr, LIST_TOP, g_masterMute ? "Volumen general (silenciado)" : "Volumen general", g_master, 0, g_drag == DRAG_MASTER);
-    double side = ICON * VisualOf(kMasterKey).zoom;
+    double side = ICON * FxOf(kMasterKey).zoom;
     DrawIcon(cr, kMasterKey, PAD + 18, LIST_TOP + ROW / 2, side);
     MuteSlash(cr, kMasterKey, PAD + 18, LIST_TOP + ROW / 2, side);
 
@@ -507,7 +507,7 @@ static void PaintMixer(cairo_t* cr) {
         App& app = g_apps[i];
         double top = RowTop(i);
         if (top > g_height || top + ROW < LIST_TOP + ROW) continue;
-        Visual& v = VisualOf(app.key);
+        Fx& v = FxOf(app.key);
         g_open = open * v.fade;
         if (g_my >= top && g_my < top + ROW && g_my >= LIST_TOP + ROW) {
             Color(cr, 0xFFFFFF, 0.06);
@@ -662,10 +662,10 @@ static gboolean Tick(gpointer) {
         anim = true;
         Fit();
     }
-    anim |= Approach(VisualOf(kMasterKey).mute, g_masterMute ? 1 : 0, dt, 14);
+    anim |= Approach(FxOf(kMasterKey).mute, g_masterMute ? 1 : 0, dt, 14);
     double near = g_mx >= 0 && g_mx < SL_X0 - 6 && !g_settings
         ? std::max(0.0, 1 - std::fabs(g_my - (LIST_TOP + ROW / 2)) / (ROW * 1.4)) : 0;
-    anim |= Approach(VisualOf(kMasterKey).zoom, 1 + 0.35 * near, dt, 18);
+    anim |= Approach(FxOf(kMasterKey).zoom, 1 + 0.35 * near, dt, 18);
     for (auto& app : g_system) {
         double peak = 0;
         for (auto& m : g_meters)
@@ -673,7 +673,7 @@ static gboolean Tick(gpointer) {
                 if (in.index == m->input) { peak = std::max(peak, m->peak); m->peak *= 0.6; }
         if (peak < 0.005) peak = 0;
         if (peak != app.peak) { app.peak = peak; dirty |= g_settings; }
-        anim |= Approach(VisualOf(app.key).mute, app.muted ? 1 : 0, dt, 14);
+        anim |= Approach(FxOf(app.key).mute, app.muted ? 1 : 0, dt, 14);
     }
     for (int i = 0; i < (int)g_apps.size(); i++) {
         App& app = g_apps[i];
@@ -687,7 +687,7 @@ static gboolean Tick(gpointer) {
         // Lupa estilo dock: crece según la cercanía del puntero a la columna de iconos.
         double closeness = g_mx >= 0 && g_mx < SL_X0 - 6 && g_my >= LIST_TOP + ROW
             ? std::max(0.0, 1 - std::fabs(g_my - (RowTop(i) + ROW / 2)) / (ROW * 1.4)) : 0;
-        Visual& v = VisualOf(app.key);
+        Fx& v = FxOf(app.key);
         anim |= Approach(v.zoom, 1 + 0.5 * closeness, dt, 18);
         anim |= Approach(v.fade, 1, dt, 12);
         anim |= Approach(v.mute, app.muted ? 1 : 0, dt, 14);
@@ -717,8 +717,8 @@ static void DestroyPanel() {
     g_timer = g_interval = 0;
     gtk_widget_destroy(win);
     DisconnectAudio();
-    for (auto& v : g_visuals) if (v.icon) cairo_surface_destroy(v.icon);
-    std::vector<Visual>().swap(g_visuals);
+    for (auto& v : g_fx) if (v.icon) cairo_surface_destroy(v.icon);
+    std::vector<Fx>().swap(g_fx);
     if (g_back) cairo_surface_destroy(g_back);
     if (g_shot) g_object_unref(g_shot);
     g_back = nullptr;
