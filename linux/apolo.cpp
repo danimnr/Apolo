@@ -502,13 +502,13 @@ static void PaintMixer(cairo_t* cr) {
     cairo_save(cr);
     cairo_rectangle(cr, 0, LIST_TOP + ROW, W, g_height - 6 - LIST_TOP - ROW);
     cairo_clip(cr);
-    double open = g_open;
+    double alpha = g_open;
     for (int i = 0; i < (int)g_apps.size(); i++) {
         App& app = g_apps[i];
         double top = RowTop(i);
         if (top > g_height || top + ROW < LIST_TOP + ROW) continue;
         Fx& v = FxOf(app.key);
-        g_open = open * v.fade;
+        g_open = alpha * v.fade;
         if (g_my >= top && g_my < top + ROW && g_my >= LIST_TOP + ROW) {
             Color(cr, 0xFFFFFF, 0.06);
             RoundRect(cr, PAD - 6, top + 2, W - 2 * PAD + 12, ROW - 4, 8);
@@ -518,7 +518,7 @@ static void PaintMixer(cairo_t* cr) {
         double s = ICON * v.zoom, cy = top + ROW / 2;
         DrawIcon(cr, app.key, PAD + 18, cy, s);
         MuteSlash(cr, app.key, PAD + 18, cy, s);
-        g_open = open;
+        g_open = alpha;
     }
     cairo_restore(cr);
 }
@@ -587,10 +587,10 @@ static gboolean OnDraw(GtkWidget*, cairo_t* cr, gpointer) {
     RoundRect(cr, 0.5, 0.5, W - 1, g_height - 1, 8);
     cairo_stroke(cr);
 
-    double open = g_open;
-    if (g_view < 0.999) { g_open = open * (1 - g_view); PaintMixer(cr); }
-    if (g_view > 0.001) { g_open = open * g_view; PaintSettings(cr); }
-    g_open = open;
+    double alpha = g_open;
+    if (g_view < 0.999) { g_open = alpha * (1 - g_view); PaintMixer(cr); }
+    if (g_view > 0.001) { g_open = alpha * g_view; PaintSettings(cr); }
+    g_open = alpha;
     double e = g_view * g_view * (3 - 2 * g_view);  // el engranaje viaja entre las dos vistas
     Gear(cr, GEAR_X + (GEAR_HOME - GEAR_X) * e, GEAR_Y);
     return TRUE;
@@ -737,7 +737,8 @@ static gboolean OnFrame(GtkWidget* win, GdkFrameClock*, gpointer) {
     gtk_widget_set_opacity(win, shown);
     gtk_window_move(GTK_WINDOW(win), g_anchorRight - (int)W, g_winY + (int)std::lround(g_slide));
     if (t < 1) return G_SOURCE_CONTINUE;
-    if (closing) DestroyPanel();
+    if (closing)  // fuera del fotograma en curso; si entretanto se reabrió, g_closing ya es falso
+        g_idle_add(+[](gpointer) -> gboolean { if (g_closing) DestroyPanel(); return G_SOURCE_REMOVE; }, nullptr);
     return G_SOURCE_REMOVE;
 }
 

@@ -42,6 +42,9 @@ jobs:
       - name: Herramientas de prueba
         run: |
           if command -v pacman >/dev/null; then
+            # Las imágenes de contenedor excluyen archivos que un escritorio real sí tiene.
+            sed -i '/^NoExtract/d' /etc/pacman.conf
+            pacman -S --noconfirm glib2 gtk3 adwaita-icon-theme gsettings-desktop-schemas librsvg shared-mime-info 2>/dev/null || true
             pacman -Syu --noconfirm
             audio="pulseaudio"; [ "${{ matrix.audio }}" = pipewire ] && audio="pipewire pipewire-pulse wireplumber"
             pacman -S --needed --noconfirm $audio libpulse python xorg-server-xvfb xorg-xauth xorg-xsetroot xdotool \

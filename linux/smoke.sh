@@ -28,7 +28,9 @@ else
     --load="module-null-sink sink_name=virtual" --load=module-native-protocol-unix
 fi
 for _ in $(seq 50); do pactl list short sinks 2>/dev/null | grep -q virtual && break; sleep 0.2; done
-pactl set-default-sink virtual
+# El gestor de sesión de PipeWire puede tardar en estar listo.
+for _ in $(seq 50); do pactl set-default-sink virtual 2>/dev/null && break; sleep 0.2; done
+pactl set-default-sink virtual || { tail -n 30 "$out"/*.log; exit 1; }
 pactl info | grep -E '^(Server Name|Default Sink)' || true
 
 openbox >/dev/null 2>&1 &
@@ -59,7 +61,13 @@ expect() { # descripción, valor, mínimo, máximo
   echo "$1: $2"
   [ "$2" -ge "$3" ] && [ "$2" -le "$4" ] || { echo "FALLO: $1 fuera de [$3, $4]"; exit 1; }
 }
-window() { xdotool search --onlyvisible --name '^Apolo$' 2>/dev/null | head -n1 || true; }
+# El icono de bandeja también se llama "Apolo": el panel es la ventana de 400 px de ancho.
+window() {
+  local id
+  for id in $(xdotool search --onlyvisible --name '^Apolo$' 2>/dev/null); do
+    if xdotool getwindowgeometry "$id" 2>/dev/null | grep -q 'Geometry: 400x'; then echo "$id"; return; fi
+  done
+}
 open_panel() {
   apolo
   for _ in $(seq 40); do [ -n "$(window)" ] && break; sleep 0.1; done
