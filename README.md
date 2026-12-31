@@ -28,15 +28,16 @@ y sigues a lo tuyo.
 
 ## Instalar
 
-1. Descarga `Apolo.exe` de la [última versión](https://github.com/danimnr/Apolo/releases/latest).
-2. Ejecútalo. Aparece el icono de Apolo junto al wifi y el volumen. No hay instalador.
-3. Opcional: clic derecho en el icono → **Iniciar con Windows**.
+**[Descargar el instalador (.msi)](https://github.com/danimnr/Apolo/releases/latest)** y abrirlo. Se instala solo para
+tu usuario, sin pedir permisos de administrador, y deja Apolo en el menú Inicio: pulsa `Win` y escribe «Apolo».
+Para quitarlo: Configuración → Aplicaciones → Apolo → Desinstalar.
 
-Para abrirlo sin que arranque con Windows, guárdalo en una carpeta fija (por ejemplo
-`%LOCALAPPDATA%\Programs\Apolo`), clic derecho → **Mostrar más opciones** → **Crear acceso directo** y mueve ese
-acceso a `%APPDATA%\Microsoft\Windows\Start Menu\Programs`. Después basta con pulsar `Win` y escribir «Apolo».
+¿Prefieres no instalar nada? En la misma página está `Apolo.exe`, que funciona tal cual.
 
-El ejecutable no está firmado, así que SmartScreen puede avisar la primera vez. Si prefieres, compílalo tú.
+Apolo no arranca con Windows salvo que lo actives: clic derecho en su icono → **Iniciar con Windows**.
+
+Los archivos no están firmados, así que SmartScreen puede avisar de «editor desconocido» la primera vez.
+Si prefieres, compílalo tú.
 
 ## Uso
 
@@ -87,6 +88,7 @@ build.bat
 | `apolo.cpp` | Todo el programa: audio (WASAPI), dibujo (Direct2D) y bandeja |
 | `apolo.rc` | Iconos e información de versión |
 | `assets/make_icons.py` | Genera el logo y los iconos (requiere Pillow) |
+| `installer/` | El `.msi`: tras `build.bat`, ejecutar `python installer/build_msi.py` |
 
 ## Linux
 

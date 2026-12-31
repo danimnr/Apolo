@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Instalador por usuario: sin administrador, en %LOCALAPPDATA%\Programs\Apolo. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi" xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
+  <Product Id="*" Name="Apolo" Manufacturer="danimnr" Version="$(var.Version)" Language="3082" Codepage="1252"
+           UpgradeCode="6E2B7A0C-4B1D-4F4E-9C57-2C6A9E5B1F30">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" InstallPrivileges="limited" Platform="x64"
+             Description="Mezclador de volumen por aplicación" />
+    <!-- Se quita la versión anterior al final: los ajustes y el inicio con Windows se conservan al actualizar. -->
+    <MajorUpgrade Schedule="afterInstallExecute" DowngradeErrorMessage="Ya hay una versión más nueva de Apolo instalada." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="apolo.ico" SourceFile="..\assets\apolo.ico" />
+    <Property Id="ARPPRODUCTICON" Value="apolo.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/danimnr/Apolo" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsDir" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="Apolo" />
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+
+    <Feature Id="Main" Title="Apolo">
+      <Component Id="App" Directory="INSTALLFOLDER" Guid="B0A8D3F4-7A52-4C1C-8D9A-1E4F6B2C7A11" Win64="yes">
+        <File Id="ApoloExe" Source="..\Apolo.exe" />
+        <File Id="License" Source="..\LICENSE" Name="LICENSE.txt" />
+        <RegistryValue Root="HKCU" Key="Software\Apolo" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+        <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Apolo" Target="[#ApoloExe]"
+                  WorkingDirectory="INSTALLFOLDER" Description="Mezclador de volumen" Icon="apolo.ico" />
+        <RemoveFolder Id="RemoveApp" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="RemovePrograms" Directory="ProgramsDir" On="uninstall" />
+        <!-- Al desinstalar no queda nada: ni ajustes ni arranque automático. -->
+        <RemoveRegistryKey Root="HKCU" Key="Software\Apolo" Action="removeOnUninstall" />
+      </Component>
+    </Feature>
+
+    <!-- Apolo vive en la bandeja: se le pide que salga antes de sustituir o borrar el .exe. -->
+    <util:CloseApplication Id="CloseApolo" Target="Apolo.exe" CloseMessage="yes" RebootPrompt="no" Timeout="5" />
+
+    <!-- El inicio con Windows lo escribe la propia aplicación (valor "Apolo"): se borra al desinstalar. -->
+    <SetProperty Id="WixQuietExecCmdLine" Before="RemoveAutostart" Sequence="execute"
+                 Value='"[System64Folder]reg.exe" delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v Apolo /f'>
+      REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE
+    </SetProperty>
+    <CustomAction Id="RemoveAutostart" BinaryKey="WixCA" DllEntry="WixQuietExec" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="RemoveAutostart" After="RemoveRegistryValues">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+
+    <!-- Asistente mínimo: licencia, progreso y casilla para abrir Apolo al terminar. -->
+    <UIRef Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="license.rtf" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Abrir Apolo" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#ApoloExe]" />
+    <CustomAction Id="LaunchApp" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes" />
+    <UI>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApp">
+        WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed
+      </Publish>
+    </UI>
+  </Product>
+</Wix>
